@@ -31,9 +31,158 @@ siblings — *not* WinUI 3, *not* .NET/EF Core. Storage is SQLite via the C API.
 | Installer     | Inno Setup 6 (`packaging/installer.iss`)                       |
 | Auto-update   | WinSparkle, EdDSA-signed appcast on GitHub (LIVE as of 0.1.1) |
 
-## Current state — **0.2.22-dev: the cleanups batch** (on **v0.2.21**, SHIPPED 2026-09-27, auto-update LIVE) · macOS **0.2.17**
+## Current state — **0.2.24: the Windows release in progress — agent control (MCP) + the 0.2.22-dev cleanups** (last shipped **v0.2.21**, 2026-09-27, auto-update LIVE) · macOS **0.2.24**
 
-### ▶️ RESUME HERE (2026-09-27, evening)
+### ▶️ RESUME HERE (2026-12-13)
+
+**Where things are:** the owner decided to ship **Windows 0.2.24** (the number mac 0.2.24 already has) as a **full
+release via auto-update** — GitHub release + both appcasts — carrying agent control and the 0.2.22-dev cleanups. Their
+words, in the "RabbitEars MCP testing" session that handed the release here: "Everything looks operational - we can
+give it to the testers"; then here, to the sync and the commits: "yes, go ahead". How it got here: main was
+fast-forwarded to the mac team's `e7ee91f` (v0.2.22-mac, v0.2.23-mac, PR #58 — mac's agent control —,
+`docs/AGENT_SKILL.md`, `Win32/docs/AGENT_CONTROL_PROMPT.md`; `CatchupSync`, `GuideModel` and `PhotoCells` moved to
+`common/ui/`); **agent control was ported to Windows** at the owner's word — the 🤖 block (their decisions: shared
+notes made platform-aware with additive hooks in `common/mcp`; commits on main, no branch / PR); then main was
+fast-forwarded again to `59214d7` (v0.2.24-mac; mac's `AgentSetup`; one i18n key), the overlaps merged by hand
+(`docs/AGENT_CONTROL.md` step 2; the i18n files merged clean → 663), and committed as three: the ARM64 script fix,
+agent control on Windows (with the testing session's lapsed-guide notes), and the release commit (`APP_VERSION`
+0.2.24 + this handover). **Next, per docs/RELEASING.md: the owner pushes; `ls-remote` == HEAD; build x64
+(`-DRABBITEARS_THEME_ENGINE=ON`) + ARM64 + the three installers; their SHA-256s to the owner, who signs on the Mac;
+verify both signatures over the local and the downloaded bytes; the GitHub release (ask first — it is public; notes in
+`build\release-0.2.24-notes.md`); `make-appcast.ps1 … -Tag v0.2.24` for both appcasts; commit them; the owner pushes —
+that push makes the update live.**
+
+**The owner's live check (2026-12-13):** the testing session drove `build\check-0222-agent` (tree `e541302`, from
+before the fourth review) through the relay on the dev profile — the protocol, every read tool, play / stop in split,
+`set_view` single / split / pip / full screen, audio and mute, a favourite round-trip, the error paths, no URL or login
+in any reply — and the owner reported the live checks fine. The dev log shows agent control listening, about 50 agent
+calls, and the routine HTTP/2 "Cancellation" line marked "(usually routine…)". **Not itemised by the owner, and not in
+the log while that copy stayed open:** turning agent control off (step 4 in the 🤖 block) and the 🧹 cleanups' two-guide
+refresh and search marking.
+
+**Toolchain changed under us:** VS 2026 updated to MSVC **14.52.37025** (19.52); `build\` and `build-arm64\` had CMake
+caches with 14.51's compiler paths ("CMAKE_C_COMPILER is not a full path…") — renamed `CMakeCache.txt.msvc-14.51`
+and reconfigured. **After any VS update, reconfigure** (rename the cache; `build.cmd` re-creates it). VS 18.13 also
+installs `vcvarsarm64.bat` on x64 machines, where it finds no compiler: `scripts/build-arm64.cmd` now takes
+`vcvarsamd64_arm64.bat` unless `PROCESSOR_ARCHITECTURE` is ARM64.
+
+**Next after the release (ask the owner which first; BACKLOG):** the status line stuck on "Buffering 100%"; catch-up scrubbing; C3 — owner-drawn transport controls; the tank's own frame when its dots grow;
+stronger Dark / Light strip materials; the dock gutters and title bar as materials; `wordish` vs unicode61's
+separators; the mac team's flags (BACKLOG 🍎, now with (8)).
+
+**Numbers now:** `--selftest` **1006** (919 + 79 agent control + 8 lapsed-guide notes); i18n **663** × 4 (649 + mac's
+12 agent keys + 2 Windows `…Win` keys); `APP_VERSION` **0.2.24** (0.2.24.495 at `59214d7`; the release build's
+number is the commit count of its commit); command ids 2034–2041 used (**2040** Allow Agent
+Control, **2041** Copy Claude Code Setup Command; 2042–2043 free); **`WM_APP+13` = `WM_APP_MCP`** (+12 VOD archive).
+
+### 🤖 0.2.22-dev — agent control (MCP) on Windows (2026-12-13)
+
+Following `Win32/docs/AGENT_CONTROL_PROMPT.md`; design and security in `docs/AGENT_CONTROL.md` (now both platforms),
+the agents' skill in `docs/AGENT_SKILL.md`. An AI agent's MCP client (Claude Code, Claude Desktop, …) runs
+`rabbitears-mcp.exe`, which answers initialize / tools/list itself and forwards each tool call over a named pipe to the
+running app, where the shared `common/mcp` tools run on the UI thread against `WinAgentControl`.
+- **Transport — `Win32/platform/McpPipe.{h,cpp}`** (in `RabbitEarsPlatformWin`, +advapi32):
+  `\\.\pipe\RabbitEars-mcp-<user SID>-<FNV-1a of the data folder>`; DACL = the user alone; no label (Medium);
+  `FILE_FLAG_FIRST_PIPE_INSTANCE` (a held name → start() fails, never shares); an instance always waiting (the next
+  made before a connection is handed off; one a client left at once reused); `PIPE_REJECT_REMOTE_CLIENTS`; the client's
+  process must be the same user; the relay checks the server is the same user AND at no lower integrity. One accept
+  thread + one overlapped-I/O thread per connection; lines go to the pipe's queue and the UI thread gets `WM_APP_MCP`
+  (carries nothing); `announce()` = notify once until a drain finds the queue empty (a failed post, or a drain a throw
+  ended, is announced again); replies in request order; a writer waits 5 s for a client that stops reading; `stop()`
+  never waits on a client. Framing as mac's (newline, CR dropped, blank lines skipped, 1 MiB cap).
+- **The app — `Win32/ui/AgentControl.{h,cpp}`:** `WinAgentControl` over `AppState`; play = `playChannelInPane` (a
+  minimized window restored without focus); stop = `stopPanePlayback` (the Stop button's body, moved out of the
+  WndProc); record = `toggleRecordInPane` (the Record button's body, now per pane — `onToggleRecord` calls it for the
+  active pane); layout = `applyViewMode(…, askUser = false)` (new parameter: an agent's switch is refused, never asks);
+  full screen = `toggleFullscreen` (a minimized window restored and video-only left first); volume = the slider's drag;
+  mute = volume 0 (Windows has no mute button). Pane state from `VideoPane::lastEvent` (`PaneEvent`: Requested until the
+  new stream says Playing, then Paused / Ended / Error from `WM_APP_VLC`; Stopped never clears it — libVLC posts it right
+  after an error). A 5 s recording latch reports what the agent asked for until the recorder (on its worker) agrees.
+  `layoutBlocked` refuses a switch that would stop a recording, a scheduled one (its own message), or one still closing
+  ("still stopping"). `canWakeToRecord` = the wake setting && not a side profile. Settings ▸ AI Agents (after System…):
+  **Allow Agent Control** (Yes/No, No the default; the check follows the setting `agent_control`, so a pipe that failed
+  to start can still be turned off) and **Copy Claude Code Setup Command** (`claude mcp add --scope user rabbitears
+  [-e "RABBITEARS_DATA_DIR=<absolute>"] -- "<dir>\rabbitears-mcp.exe"`, the name before `-e`). Started after the Terms
+  gate; stopped first thing in `WM_DESTROY`; `AppState::agent` declared last.
+- **The relay — `Win32/tools/McpRelay.cpp` → `rabbitears-mcp.exe`** (built always, beside `RabbitEars.exe`; in all
+  three installers): binary stdio; `agent_control` read read-only from the DB (off → "turned off", no launch; no DB →
+  "hasn't been set up"); launches the app only when its single-instance mutex is absent (`CreateProcessW`,
+  `SW_SHOWNOACTIVATE`, out of the client's job when allowed), else waits 10 s for the pipe; a relative
+  `RABBITEARS_DATA_DIR` made absolute first.
+- **Shared `common/mcp` (additive; mac compiles the `#else`, unchanged):** `AppControl::layoutBlocked` (default "") and
+  `canWakeToRecord` (default false); Windows wording under `#if defined(_WIN32)` (set_recording's folder, the scheduling
+  descriptions, the server instructions); `kWakeNote`; `set_view` resolves and asks `layoutBlocked` before changing
+  anything; 🔒 `agentPlaylistName` — see the next point. i18n: `AgentControlConfirmBodyWin`, `StatusAgentSetupCopiedWin`.
+- **🔒 A credential leak found in review, fixed:** Windows named a playlist added by URL after the URL's last segment
+  WITH the query (`get.php?username=…&password=…`), and `list_playlists` would have handed that to the agent. Now
+  `list_playlists` cuts a name its URL contains at the query, gives the host for a script (`get.php`) or a bare path
+  segment that may be a login (`…/USER/PASS`), removes `user:pass@` and masks the URL's and guide links' logins in any
+  name. New playlists are named the same way (`Win32/ui/PlaylistName.h`, the GUI and `--import`): an Xtream link's
+  playlist is now called after its host (`provider.example:8080`), not `get.php?…`. **Existing playlists keep their
+  stored names in the app's own list** (only the agent's view is masked) — the owner may want to rename theirs.
+- **Lapsed-guide notes** (written by the "RabbitEars MCP testing" session, whose dev profile's guide had ended
+  2026-10-02 so both tools answered a bare `[]`): `Database::guideEndUtc(playlistId, channelId = {})` — MAX(stop_utc)
+  on `idx_epg_lookup`'s prefix (~46 ms on the owner's 182k-programme guide); `whats_on` / `search_guide` add a `note`
+  ONLY when their result is empty and the guide has lapsed (the playlist's guide ended / the channel's own listings
+  ended / none loaded; `search_guide` names the lapsed playlists through `agentPlaylistName`); 5 checks in both
+  selftests (mac's too); AGENT_SKILL's "What's on" recipe and the two tool rows. **Reviewed here** (a fifth adversarial
+  agent, 2026-12-13): no Critical; one Important — whats_on's channel match is exact while the TV Guide and the search
+  ignore case and an `@feed` suffix, so the note could claim "no listings for this channel" while the guide had them —
+  fixed: `guideEndUtc(channel)` falls back to the normalised id (`normaliseTvgId`); and Minors acted on: the channel is
+  checked first and `guideHasProgrammesAfter` (EXISTS, stops at the first row) decides "current", so the full-guide
+  MAX runs only for a lapsed guide; the hint is Refresh Guide when the playlist has a guide link and Set Guide URL when
+  it has none (also on the "none loaded" and per-channel notes); AGENT_SKILL's rows and the Doctor Who recipe. +3 checks
+  (Windows only: the feed-suffixed id both ways, a playlist with no guide) and the times asserted. Mutation 7/7 + 6/6
+  caught. Untested: a search where only some playlists' guides lapsed (the one note that names playlists — through
+  `agentPlaylistName`), disabled playlists, the gap case. Left (BACKLOG 🤖): whats_on's own exact match.
+- **Also:** `scripts/agent-control-e2e.py` (the real app through the relay in a scratch profile — never the real
+  library); `packaging/installer.iss` (the relay in x64, arm64 and universal); README / AGENT_CONTROL / AGENT_SKILL.
+
+**Verified:** built THEME_ENGINE=ON and OFF (GUI + updater on) from a clean export, 0 warnings; ARM64 0 warnings (both
+exes machine 0xAA64); the three installers compiled with the relay in each (built BEFORE the review fixes — rebuild for
+a release). `--selftest` ALL PASS **1006** (919 + 79 for agent control + 8 for the lapsed-guide notes: mac's ported JSON / time / protocol / tool checks, the Windows
+wording and hooks, the pipe over a real pipe — name, DACL, same-user and integrity checks (a real Low child), framing,
+order under a backed-up pipe, the 1 MiB cap, failed wake-ups and a throwing drain (lines left, or the last), stop()
+with a stalled writer — and the playlist names). `scripts/agent-control-e2e.py`: ALL OK, 3 runs in a row (37 checks: launch on first call ~2–9 s,
+split-pane playing / error, recording with the latch, the refused layout switch, "still stopping" (hit in every run),
+guide search → schedule, series rule, favourites, volume / mute, close + relaunch, no call over 10 s, no credential /
+address / "http" in any reply). **Mutation:** 19 (pipe + tools; 2 MISSED → a same-user SID test and a 20-reply order
+test added, 4 more mutants caught) + 1 (the still-stopping clause, via the e2e) + 13 (review fixes; 1 MISSED — the
+throw test counted a stale wake-up; fixed, its 2 mutants caught) + 8 (the fourth review's fixes, the 1 MiB cap
+included — that check had been passing on a closed connection) — all caught in the end. **Found by the e2e, fixed:**
+after an agent's stop, a layout switch could open applyViewMode's "stop recording?" box mid-call (the latch said
+stopped, the recorder was still closing) — every call then timed out behind it. **Reviewed** by three adversarial
+agents (pipe + relay; app integration; claims vs evidence): one Critical (the playlist-name leak), Importants (the
+dialog race; the name could lapse; a failed wake-up stalled the queue; a Low-integrity squatter; a second launch
+popping the running window) and many smaller points — acted on; a fourth re-reviewed the fixes: no Critical; two
+Importants (the 1 MiB check made hollow by the new stop() check; an elevated relay refused by the integrity rule) and
+Minors (a throw on the last line could stall the queue; a self-stopped pipe left half alive; names still leaking a
+path login, a short `user:pass@` or a guide link's login; the relay waiting on an app that was closing; a scheduled pane
+whose recorder had not started) — acted on, built, selftested and mutation-tested, not re-reviewed again. What was
+left is in BACKLOG 🤖. **No test (GUI-only):**
+the Settings menu, the latch, the pane states, full screen, the copy command — the e2e covers the agent-visible parts.
+
+**The owner's check** (done on `check-0222-agent` — see RESUME HERE; the steps are kept for the next check) —
+`build\check-0222-agent2\`, a copy of the clean-export build of tree
+`a02ce28` (THEME_ENGINE=ON; the tree to commit, docs aside), hash-checked against it (exe SHA-256
+`30FC81B357EE28DB2689FE8D8615B606FBBCC979CF50516008318FB570112858`, relay
+`9933B01140C059BDBEAEF61133AA1110863CE074979C96DEFF5D4A30591F44DA`; Help ▸ About says 0.2.22.0 — an export has no git
+history to count the build from). It carries the 0.2.22 cleanups too. (`build\check-0222-agent\` is the copy from
+BEFORE the fourth review — tree `e541302`, exe `B0A14957…` — which the owner had open on 2026-12-13; its Settings ▸ AI
+Agents menu behaves the same.) Run as profile "dev":
+`powershell -File scripts\run-profile.ps1 -Exe build\check-0222-agent2\RabbitEars.exe` (its log:
+`%LOCALAPPDATA%\RabbitEarsProfiles\dev\rabbitears.log`):
+1. Settings (gear) ▸ **AI Agents** ▸ **Allow Agent Control** (unchecked) → a Yes/No box "Let AI agents control
+   RabbitEars?" with **No** highlighted → No: nothing changes. Again → **Yes**: the status line "AI agents can now
+   control RabbitEars"; the menu item is now checked.
+2. **Copy Claude Code Setup Command** → "Setup command copied — paste it into PowerShell or Command Prompt"; paste into
+   Notepad: `claude mcp add --scope user rabbitears -e "RABBITEARS_DATA_DIR=…\RabbitEarsProfiles\dev" -- "…\check-0222-agent2\rabbitears-mcp.exe"`.
+3. (Optional — registers it in Claude Code for every project until removed) run that line in PowerShell, start a new
+   Claude Code session, ask "what's playing in RabbitEars?" / "put BBC One on"; afterwards
+   `claude mcp remove rabbitears --scope user`.
+4. **Allow Agent Control** again → unchecked at once, "AI agent control is off". Close the app.
+
+### ▶️ RESUME HERE (2026-09-27, evening) — superseded by the block above
 
 **0.2.21's auto-update is LIVE:** the owner pushed the appcasts and the handover commits (origin/main = `46937c0`), and
 both feeds serve 0.2.21.454 (checked; the x64 one once GitHub's 5-minute cache let go), and **the owner updated an

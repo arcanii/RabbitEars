@@ -8,7 +8,7 @@
 # source of truth for the Windows version: the .exe VERSIONINFO (packaging/RabbitEars.rc via the
 # generated version.h), the app manifest (generated from packaging/app.manifest.in), and the Inno
 # installer (generated packaging/version.iss) all derive from it — nothing else to hand-edit.
-set(APP_VERSION "0.2.22")
+set(APP_VERSION "0.2.24")
 
 # macOS carries its own decoupled version: the mac port still lacks the Windows theme
 # engine, so the platforms are NOT lockstep on patch numbers. This is the one intentional
@@ -67,9 +67,12 @@ set(APP_VERSION "0.2.22")
 # stopped or that dies mid-airing, guide labels and search results, the meter tray and bridge clipping,
 # the Recordings window, and the libVLC plugin cache rebuilt at packaging). Windows stays 0.2.22.
 #
-# 0.2.24 is mac-only: AI agent control over MCP (PR #58 + the setup-path fix) — an agent such as Claude
-# Code can search channels and the guide, play, record and schedule through Contents/Helpers/
-# rabbitears-mcp; off until Settings > AI Agents > Allow Agent Control. No schema change.
+# 0.2.24 is AI agent control over MCP — an agent such as Claude Code can search channels and the guide,
+# play, record and schedule; off until Settings > AI Agents > Allow Agent Control. No schema change. On mac
+# (PR #58 + the setup-path fix) through Contents/Helpers/rabbitears-mcp. Windows takes the same number for
+# the same feature (rabbitears-mcp.exe beside RabbitEars.exe, over a named pipe), shipped with the 0.2.22-dev
+# cleanups (multi-guide links, search marking that follows the match, libVLC's routine HTTP/2 noise at Debug);
+# Windows 0.2.22 and 0.2.23 were never released.
 if(APPLE)
   set(APP_VERSION "0.2.24")
 endif()
