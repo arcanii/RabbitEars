@@ -101,7 +101,7 @@ and the dead-link sweep stand down before playback) applies to agents too. Mappi
   - also refuse a catch-up pane and an idle pane;
   - use **the mac wording word for word** ("Nothing is playing in that pane. Play a channel
     first.", "That pane is playing a programme from the catch-up archive, which can't be
-    recorded."). `docs/AGENT_SKILL.md` — the guide agents are given — keys its error table on these
+    recorded."). `skills/rabbitears/SKILL.md` — the guide agents are given — keys its error table on these
     sentences.
 - `recordingFormat()` → `st->recFormat`.
 - `favouritesChanged()` → whatever the grid uses to re-read after the star cell is clicked
@@ -211,7 +211,7 @@ already set it, is fine and welcome: it shows the user what the agent did.
 - `docs/AGENT_CONTROL.md` says "macOS and Windows". Its Windows section becomes a description, and
   it gains a Claude Desktop config path for Windows (`%APPDATA%\Claude\claude_desktop_config.json`).
 - The README's "macOS extras" bullet moves to the both-platforms list.
-- `docs/AGENT_SKILL.md` drops "Windows support is in progress" and gains the Windows setup (menu
+- `skills/rabbitears/SKILL.md` drops "Windows support is in progress" and gains the Windows setup (menu
   path, the `claude mcp add` line with the `.exe` path, the Claude Desktop config path), plus the
   recordings folder (Videos). Windows can wake to record, so adjust the "open and awake" caveat if
   you made that note platform-aware.

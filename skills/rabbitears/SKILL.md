@@ -1,11 +1,14 @@
 ---
 name: rabbitears
-description: Control the RabbitEars IPTV player through its MCP server ("rabbitears" — tools such as search_channels, play_channel, get_status, search_guide, schedule_recording). Use when the user wants to watch or find a TV channel, asks what is on TV or when a show airs, wants to record now or schedule a recording or a whole series, switch to split screen or picture-in-picture, change the volume, star a channel, or set up RabbitEars agent control.
+description: Drive the RabbitEars IPTV player through its MCP server (rabbitears). Use when the user wants to find or watch a TV channel, asks what is on or when a show airs, wants to record or schedule a recording or series, use split screen or picture-in-picture, change the volume, or set up agent control.
 ---
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- Drop-in skill (SKILL.md format) for any agent host. Design and security: docs/AGENT_CONTROL.md.
      Keep the tool names, arguments and messages here in step with common/mcp/McpTools.cpp, and the
-     Windows-only messages with Win32/ui/AgentControl.cpp and Win32/tools/McpRelay.cpp. -->
+     Windows-only messages with Win32/ui/AgentControl.cpp and Win32/tools/McpRelay.cpp.
+     scripts/skills-package.sh packs skills/ as flowapp's flow-rabbitears package for Flow's
+     assistant, so skills/ holds skills alone: a README there would be read as one and refused.
+     Flow reads a skill only where its description is at most 300 characters. -->
 
 # RabbitEars
 
@@ -18,8 +21,9 @@ bare names.
 
 ## Before anything: is it connected?
 
-- **No `rabbitears` tools in this session:** the server is not registered. Give the user the setup
-  steps below; you cannot do it for them.
+- **No `rabbitears` tools in this session:** the server is not registered (in Flow: not added, not
+  connected, or its tools still switched off). Give the user the setup steps below; you cannot do
+  it for them.
 - **A tool returns one of these messages:** relay it in plain words and stop. Don't retry in a loop.
   - "Agent control is turned off…": the user turns it on in RabbitEars under Settings (gear) ▸ AI
     Agents ▸ Allow Agent Control.
@@ -51,7 +55,10 @@ bare names.
    { "mcpServers": { "rabbitears": { "command": "/Applications/RabbitEars.app/Contents/Helpers/rabbitears-mcp" } } }
    ```
    (on Windows: `"command": "C:\\Program Files\\RabbitEars\\rabbitears-mcp.exe"`).
-3. Start a new agent session so the tools load.
+   For Flow's assistant, in Flow: Settings ▸ MCP servers ▸ **Add server…**, named `rabbitears`, with
+   the same program as its command; then **Connect** it, and under its **Tools**, **All on** (each
+   tool is off until it's turned on).
+3. Start a new agent session so the tools load (in Flow, they're offered once connected and on).
 
 ## Rules that matter
 
