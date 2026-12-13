@@ -66,6 +66,10 @@ set(APP_VERSION "0.2.22")
 # 0.2.23 is mac-only: the fixes from 0.2.22's first on-device pass (a scheduled recording that can't be
 # stopped or that dies mid-airing, guide labels and search results, the meter tray and bridge clipping,
 # the Recordings window, and the libVLC plugin cache rebuilt at packaging). Windows stays 0.2.22.
+#
+# 0.2.24 is mac-only: AI agent control over MCP (PR #58 + the setup-path fix) — an agent such as Claude
+# Code can search channels and the guide, play, record and schedule through Contents/Helpers/
+# rabbitears-mcp; off until Settings > AI Agents > Allow Agent Control. No schema change.
 if(APPLE)
-  set(APP_VERSION "0.2.23")
+  set(APP_VERSION "0.2.24")
 endif()
