@@ -728,6 +728,10 @@ constexpr std::array<const char*, N> kEn = {{
     "Let AI agents control RabbitEars?",  // AgentControlConfirmTitle
     "An AI agent you connect, such as Claude Code, will be able to search your channels and TV guide, play and stop channels, change the volume and layout, record, and schedule recordings. It can’t delete anything, and it never sees your stream addresses or provider login.\n\nOnly apps running under your own user account on this Mac can connect. You can turn this off at any time.",  // AgentControlConfirmBody
     "Allow",  // AgentControlConfirmAllow
+    // --- Dialogs ---
+    "An AI agent you connect, such as Claude Code, will be able to search your channels and TV guide, play and stop channels, change the volume and layout, record, and schedule recordings. It can’t delete anything, and it never sees your stream addresses or provider login.\r\n\r\nOnly apps running under your own Windows account on this PC can connect. You can turn this off at any time.",  // AgentControlConfirmBodyWin
+    // --- Status ---
+    "Setup command copied — paste it into PowerShell or Command Prompt",  // StatusAgentSetupCopiedWin
 }};
 
 // 日本語
@@ -1446,6 +1450,10 @@ constexpr std::array<const char*, N> kJa = {{
     "AI エージェントに RabbitEars の操作を許可しますか？",  // AgentControlConfirmTitle
     "Claude Code など、接続した AI エージェントが、チャンネルと番組表の検索、チャンネルの再生と停止、音量とレイアウトの変更、録画、録画予約を行えるようになります。何かを削除することはできず、ストリームのアドレスやプロバイダーのログイン情報を見ることもありません。\n\n接続できるのは、この Mac 上のあなた自身のユーザーアカウントで動作しているアプリだけです。この設定はいつでもオフにできます。",  // AgentControlConfirmBody
     "許可",  // AgentControlConfirmAllow
+    // --- Dialogs ---
+    "Claude Code など、接続した AI エージェントが、チャンネルと番組表の検索、チャンネルの再生と停止、音量とレイアウトの変更、録画、録画予約を行えるようになります。何かを削除することはできず、ストリームのアドレスやプロバイダーのログイン情報を見ることもありません。\r\n\r\n接続できるのは、この PC 上のあなた自身の Windows アカウントで動作しているアプリだけです。この設定はいつでもオフにできます。",  // AgentControlConfirmBodyWin
+    // --- Status ---
+    "設定コマンドをコピーしました — PowerShell またはコマンド プロンプトに貼り付けてください",  // StatusAgentSetupCopiedWin
 }};
 
 // 繁體中文
@@ -2164,6 +2172,10 @@ constexpr std::array<const char*, N> kZhHant = {{
     "要允許 AI 代理程式控制 RabbitEars 嗎？",  // AgentControlConfirmTitle
     "您連接的 AI 代理程式（例如 Claude Code）將可以搜尋您的頻道和電視節目表、播放和停止頻道、調整音量和版面配置、錄影，以及排程錄影。它無法刪除任何內容，也永遠看不到您的串流位址或供應商登入資料。\n\n只有在這部 Mac 上以您自己的使用者帳號執行的 App 才能連接。您可以隨時關閉此功能。",  // AgentControlConfirmBody
     "允許",  // AgentControlConfirmAllow
+    // --- Dialogs ---
+    "您連接的 AI 代理程式（例如 Claude Code）將可以搜尋您的頻道和電視節目表、播放和停止頻道、調整音量和版面配置、錄影，以及排程錄影。它無法刪除任何內容，也永遠看不到您的串流位址或供應商登入資料。\r\n\r\n只有在這部電腦上以您自己的 Windows 帳戶執行的應用程式才能連接。您可以隨時關閉此功能。",  // AgentControlConfirmBodyWin
+    // --- Status ---
+    "已複製設定指令 — 請貼上到 PowerShell 或命令提示字元",  // StatusAgentSetupCopiedWin
 }};
 
 // 繁體中文（香港）
@@ -2882,6 +2894,10 @@ constexpr std::array<const char*, N> kZhHK = {{
     "要允許 AI 代理程式控制 RabbitEars 嗎？",  // AgentControlConfirmTitle
     "您連接的 AI 代理程式（例如 Claude Code）將可以搜尋您的頻道和電視節目表、播放和停止頻道、調整音量和版面配置、錄影，以及排程錄影。它無法刪除任何內容，也永遠看不到您的串流位址或供應商登入資料。\n\n只有在這部 Mac 上以您自己的使用者帳號執行的 App 才能連接。您可以隨時關閉此功能。",  // AgentControlConfirmBody
     "允許",  // AgentControlConfirmAllow
+    // --- Dialogs ---
+    "您連接的 AI 代理程式（例如 Claude Code）將可以搜尋您的頻道和電視節目表、播放和停止頻道、調整音量和版面配置、錄影，以及排程錄影。它無法刪除任何內容，也永遠看不到您的串流位址或供應商登入資料。\r\n\r\n只有在這部電腦上以您自己的 Windows 帳戶執行的應用程式才能連接。您可以隨時關閉此功能。",  // AgentControlConfirmBodyWin
+    // --- Status ---
+    "已複製設定指令 — 請貼上到 PowerShell 或命令提示字元",  // StatusAgentSetupCopiedWin
 }};
 
 // One row per Lang value, in enum order — trU8 indexes this by static_cast<size_t>(lang).

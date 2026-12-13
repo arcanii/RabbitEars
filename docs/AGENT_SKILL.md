@@ -4,13 +4,14 @@ description: Control the RabbitEars IPTV player through its MCP server ("rabbite
 ---
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- Drop-in skill (SKILL.md format) for any agent host. Design and security: docs/AGENT_CONTROL.md.
-     Keep the tool names, arguments and messages here in step with common/mcp/McpTools.cpp. -->
+     Keep the tool names, arguments and messages here in step with common/mcp/McpTools.cpp, and the
+     Windows-only messages with Win32/ui/AgentControl.cpp and Win32/tools/McpRelay.cpp. -->
 
 # RabbitEars
 
 RabbitEars is the user's IPTV player: live TV channels from their own playlists, a TV guide,
 multi-view (2×2 split, picture-in-picture) and recording. Its MCP server, `rabbitears`, lets you
-drive the app the user is watching. It runs on macOS today; Windows support is in progress.
+drive the app the user is watching. It runs on macOS, and on Windows from RabbitEars 0.2.22.
 
 Your host shows the tools with a prefix, e.g. `mcp__rabbitears__play_channel`. This guide uses the
 bare names.
@@ -24,22 +25,32 @@ bare names.
     Agents ▸ Allow Agent Control.
   - "RabbitEars hasn't been set up on this computer yet…": they need to open RabbitEars and add a
     playlist first.
-  - "…opened but is not accepting agent connections yet…": usually the Terms of Use dialog on first
-    launch is waiting for them. Ask them to answer it, then try once more.
+  - "…open (or was opened) but is not accepting agent connections yet…": usually the Terms of Use
+    dialog is waiting for them (on first launch; on Windows also the first launch after an update). Ask
+    them to answer it, then try once more.
 - **If RabbitEars is closed but agent control is on,** the first tool call opens it in the
   background. That call can take up to ~30 s; that is normal.
 
 ### Setup (tell the user)
 
-1. In RabbitEars: Settings (gear) ▸ AI Agents ▸ **Allow Agent Control**, then **Allow**.
-2. Settings ▸ AI Agents ▸ **Copy Claude Code Setup Command**, and paste it into Terminal. It runs:
+1. In RabbitEars: Settings (gear) ▸ AI Agents ▸ **Allow Agent Control**, then **Allow** (macOS) or
+   **Yes** (Windows).
+2. Settings ▸ AI Agents ▸ **Copy Claude Code Setup Command**, and paste it into Terminal (macOS) or
+   PowerShell / Command Prompt (Windows). It runs, on macOS:
    ```sh
    claude mcp add --scope user rabbitears -- '/Applications/RabbitEars.app/Contents/Helpers/rabbitears-mcp'
    ```
-   For Claude Desktop, add this to `~/Library/Application Support/Claude/claude_desktop_config.json`:
+   and on Windows (the path of the `.exe` beside `RabbitEars.exe`):
+   ```bat
+   claude mcp add --scope user rabbitears -- "C:\Program Files\RabbitEars\rabbitears-mcp.exe"
+   ```
+   For Claude Desktop, add the same program to its config — macOS:
+   `~/Library/Application Support/Claude/claude_desktop_config.json`, Windows:
+   `%APPDATA%\Claude\claude_desktop_config.json`:
    ```json
    { "mcpServers": { "rabbitears": { "command": "/Applications/RabbitEars.app/Contents/Helpers/rabbitears-mcp" } } }
    ```
+   (on Windows: `"command": "C:\\Program Files\\RabbitEars\\rabbitears-mcp.exe"`).
 3. Start a new agent session so the tools load.
 
 ## Rules that matter
@@ -71,10 +82,15 @@ bare names.
   - For a time the user gives ("8 pm tomorrow"), write it as local time, e.g. `2026-12-14T20:00`. No
     offset means local; never convert to UTC.
 - **Recordings:**
-  - `set_recording` records whatever is playing in a pane, to `~/Movies/RabbitEars`.
+  - `set_recording` records whatever is playing in a pane, to `~/Movies/RabbitEars` (macOS) or the
+    `Videos\RabbitEars` folder (Windows).
   - Stopping playback does NOT stop a recording; use `set_recording` with `recording: false`.
-  - Scheduled recordings and series rules run only while RabbitEars is open and the computer is
-    awake. Tell the user this when you schedule something.
+  - When scheduled recordings and series rules run depends on the computer: on macOS only while
+    RabbitEars is open and the computer is awake; on Windows, when the user's "Wake this PC to
+    record" setting is on, Windows can also wake a sleeping PC and open RabbitEars for it (not from
+    shutdown or hibernate, and only while the user is signed in). The `note` in
+    `schedule_recording`'s and `add_series_rule`'s result says which applies: pass it on when you
+    schedule something.
   - One scheduled recording runs at a time. If `schedule_recording` returns a `warning` about an
     overlap, tell the user one of them will be missed.
 - **Series rules need guide data.** `add_series_rule` works only for channels with
@@ -98,14 +114,19 @@ bare names.
 **"What's on tonight on Channel 4?"**
 - `search_channels`, then `whats_on {channel_id, hours: <until about midnight>}`.
 - If the channel has `has_guide: false`, say it has no guide data.
+- An empty `programmes` with a `note` is not "nothing is on": the note says why — the guide data
+  (or this channel's listings) ran out, or no guide is loaded — and what the user can do in RabbitEars
+  (Refresh Guide, or Set Guide URL). Pass it on.
 
 **"When is Doctor Who on?" / "Record Doctor Who"**
 1. `search_guide {query: "Doctor Who"}`. Results are soonest first; `on_now: true` means airing now.
+   No results with a `note`: the guide is out of date (or not loaded) — tell the user rather than
+   "it isn't on".
 2. One airing: `schedule_recording {channel_id: <hit.channel.id>, start: <hit.start>, end: <hit.end>,
    title: <hit.title>}`.
 3. Every airing: `add_series_rule {channel_id, title: "Doctor Who"}`. Use `match: "contains"` only
    if the user wants titles that merely contain it.
-4. Confirm the time, and give the "only while RabbitEars is open and the computer is awake" caveat.
+4. Confirm the time, and pass on the result's `note` (when the recording can run).
 
 **"Record this" / "Stop recording"**
 - `get_status`, then `set_recording {recording: true}` for the active pane, and report the `file`.
@@ -147,8 +168,8 @@ failed ones.
 | `search_channels` | `query`, `group`, `favourites_only`, `limit` (≤100, default 25) — at least one of the first three | `channels[]`, `truncated` |
 | `list_groups` | `query`, `limit` | `groups[]`, `total`, `truncated` |
 | `list_playlists` | — | `playlists[]`: `id`, `name`, `channel_count`, `enabled`, `has_guide` |
-| `whats_on` | `channel_id` or `number`; `hours` (1–48, default 4); `limit` | `channel`, `programmes[]` |
-| `search_guide` | `query` (required); `limit` (≤50) | `programmes[]` (each with its `channel`), `truncated` |
+| `whats_on` | `channel_id` or `number`; `hours` (1–48, default 4); `limit` | `channel`, `programmes[]`, `note` (when there is no guide id, or when empty because no guide is loaded or the guide / the channel's listings ran out) |
+| `search_guide` | `query` (required); `limit` (≤50) | `programmes[]` (each with its `channel`), `truncated`, `note` (when empty because no guide is loaded or the guide ran out — naming any playlist whose guide is out of date) |
 | `list_recordings` | `include_past`, `limit` | `recordings[]` (`status`: pending, recording, done, missed, failed, cancelled, skipped), `series_rules[]` |
 | `play_channel` | `channel_id` or `number`; `pane` | `pane`, `channel` |
 | `stop_playback` | `pane` | `stopped` |
@@ -180,4 +201,9 @@ Errors are written to be relayed. Act on them like this:
 | "This channel has no guide ID…" | Use `schedule_recording` with explicit times instead of a series rule. |
 | "…could not save… (the database may be busy)" | Retry once, then tell the user. |
 | "RabbitEars stopped responding" / "Lost the connection" | The app quit or hung. Retry once; it is relaunched if agent control is on. |
+| "Switching the layout would stop the recording…" (Windows) | Tell the user; stop the recording (`set_recording` false) only if they agree, then switch (if it says "still stopping", wait a few seconds first). |
+| "Switching the layout would stop a scheduled recording…" (Windows) | Leave it; ask the user whether to switch the layout themselves. |
+| "A scheduled recording is using that pane's recorder…" (Windows) | Leave it; it stops when its programme ends. The user manages it in Scheduled Recordings. |
+| "RabbitEars is still stopping…" (Windows) | Wait a few seconds and try once more. |
+| "RabbitEars' agent connection is held by another program…" (Windows) | Stop; ask the user to restart RabbitEars. |
 | "Give …" (a missing argument) | Your call was incomplete; add the argument. |

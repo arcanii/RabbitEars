@@ -211,6 +211,16 @@ public:
     // whats_on: "what's on BBC One tonight").
     std::vector<Programme> programmesForChannel(long long playlistId, const std::wstring& channelId,
                                                 long long fromUtc, long long toUtc, int limit);
+    // When the stored guide runs out: the latest stop_utc of a playlist's programmes, or of one
+    // channel's when `channelId` is given — matched exactly, else as the TV Guide and the guide search
+    // match ids (the part before '@', ASCII lower-cased: core/RecordingRules.h normaliseTvgId). 0 when
+    // there are none. Reads every programme of the playlist (or channel): stop_utc is not indexed.
+    // Agent control's whats_on and search_guide use it, only on an EMPTY result, to tell an empty
+    // schedule from a guide that has lapsed (no refresh for days).
+    long long guideEndUtc(long long playlistId, const std::wstring& channelId = {});
+    // Does the playlist hold any programme ending after `utc`? Stops at the first one, so a current
+    // guide answers at once — guideEndUtc's MAX is then needed only for a guide that has lapsed.
+    bool guideHasProgrammesAfter(long long playlistId, long long utc);
     // Every programme overlapping [windowStartUtc, windowEndUtc), ordered by channel
     // then start — the timeline-guide query.
     std::vector<Programme> programmesInWindow(long long playlistId, long long windowStartUtc,

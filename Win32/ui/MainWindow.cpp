@@ -42,6 +42,7 @@ namespace Gdiplus { using std::min; using std::max; }
 #include "platform/WakeScheduler.h"
 #include "resource.h"
 #include "version.h"
+#include "ui/AgentControl.h"
 #include "ui/BufferMeter.h"
 #include "ui/ChannelGridControl.h"
 #include "ui/Dialogs.h"
@@ -1376,18 +1377,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     return 0;
                 }
                 case ID_BTN_STOP:
-                    st->ap().player.stop();
-                    st->ap().nowPlayingId = 0;
-                    st->ap().catchup = false;
-                    channelGridSetNowPlaying(st->grid, 0);
-                    bufferMeterSetHealth(st->bufferMeter, 0);
-                    resetStatMeters(st);
-                    // Explicitly, not via updateSeekUi: stop() is ASYNCHRONOUS, so the
-                    // player's atomics may still say "seekable" for another beat — and no
-                    // event ever follows a stop (doStop detaches the callbacks first), so
-                    // this is the only chance to retire the bar.
-                    if (resetSeekUi(st)) layout(hwnd, st);
-                    setStatus(st, tr(i18n::StringId::StatusStopped));
+                    stopPanePlayback(st, st->active);
                     return 0;
                 case ID_BTN_REC: onToggleRecord(st); return 0;
                 case ID_BTN_FULL: toggleFullscreen(st); return 0;
@@ -1692,6 +1682,23 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             // Events carry the posting pane's index in the HIWORD (LOWORD = the PlayerEvent).
             const int paneIdx = HIWORD(wParam);
             const PlayerEvent pe = static_cast<PlayerEvent>(LOWORD(wParam));
+            // What the player keeps no getter for, noted for the POSTING pane (agent control's get_status).
+            if (paneIdx >= 0 && paneIdx < static_cast<int>(st->panes.size())) {
+                PaneEvent& last = st->panes[paneIdx]->lastEvent;
+                switch (pe) {
+                    case PlayerEvent::Opening:  // a new attempt: an old Error/Ended no longer holds
+                        if (last != PaneEvent::Requested) last = PaneEvent::None;
+                        break;
+                    case PlayerEvent::Playing: last = PaneEvent::None; break;
+                    case PlayerEvent::Paused: last = PaneEvent::Paused; break;
+                    case PlayerEvent::EndReached: last = PaneEvent::Ended; break;
+                    case PlayerEvent::Error: last = PaneEvent::Error; break;
+                    // Buffering, Stats — and Stopped, which libVLC posts right AFTER an error or an end (a
+                    // user's Stop detaches the callbacks first, so it never arrives for one): it must not
+                    // wipe the Error/Ended it follows.
+                    default: break;
+                }
+            }
             // Vout-host swap runs for the POSTING pane regardless of which pane is active: the moment
             // its new stream is Playing, show that pane's live vout host and hide the rest. Deferring
             // this until Playing (rather than at set_hwnd time) keeps the OLD host visible through
@@ -1846,6 +1853,9 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_APP_EPG_STORED:
             onEpgStored(st);
             return 0;
+        case WM_APP_MCP:
+            onAgentMessage(st);  // agent control: run the relay's waiting lines here, on the UI thread
+            return 0;
         case WM_SETTINGCHANGE:
             applyDarkChrome(hwnd);
             InvalidateRect(hwnd, nullptr, TRUE);
@@ -1862,6 +1872,9 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             // WM_TIMER posted just before this would otherwise reach applySearch, which reads
             // st->search and touches the DB and the grid while both are being torn down.
             cancelSearchDebounce(st);
+            // No agent call may reach the panes, the DB or the grid from here on: close the pipe (a line
+            // already queued is dropped — drain() does nothing once it is stopped) and join its threads.
+            stopAgentControl(st);
             // Hand the queue to Windows on the way out — this is the whole point of wake-to-record:
             // the wake task must be registered for whatever is still pending BEFORE we stop running.
             // Also drop the sleep block; the process is going away and the state is per-thread.
@@ -2478,6 +2491,9 @@ int runApp(HINSTANCE hInst, int nCmdShow, bool scheduledWake, bool restart) {
     // a machine woken by the recording task has a deadline. This also expands any EPG rules and
     // (re)registers the wake task for whatever is still queued.
     if (st->db.isOpen()) onSchedulerTick(st);
+    // Agent control, if the user left it on — after the Terms gate (on a scheduled wake that defers an update's
+    // re-prompt, the Terms the user accepted for the previous version stand, as for the recording itself).
+    startAgentControlIfEnabled(st);
 
     // Arm the one-shot "support RabbitEars" prompt a few seconds after the window is up (so it
     // never lands on top of the splash or the Terms gate, both of which are done by here). Not on

@@ -46,6 +46,7 @@ namespace Gdiplus { using std::min; using std::max; }
 #include "ui/DockLayout.h"
 #include "ui/EpgGuideControl.h"
 #include "ui/MiniMeter.h"
+#include "ui/PlaylistName.h"
 #include "ui/Splash.h"
 #include "ui/Theme.h"
 #include "ui/Tr.h"
@@ -303,6 +304,7 @@ void playChannelInPane(AppState* st, const Channel& c, int idx) {
     VideoPane& p = *st->panes[idx];
     p.catchup = false;  // playCatchup sets it again after this call; any other play is a channel
     p.catchupPlayed = false;
+    p.lastEvent = PaneEvent::Requested;  // until this stream says Playing (or fails): the last one's state is stale
     diag::info(L"play pane " + std::to_wstring(idx) + L" #" + std::to_wstring(c.id) + L" \"" + c.name +
                L"\" ua=[" + c.userAgent + L"] ref=[" + c.referrer + L"]");
     if (p.player.isReady()) p.player.play(c.streamUrl, c.userAgent, c.referrer);
@@ -527,10 +529,7 @@ bool updateSeekUi(AppState* st) {
 }
 
 std::wstring nameFromSource(const std::wstring& src, bool isUrl) {
-    size_t slash = src.find_last_of(isUrl ? L"/" : L"\\/");
-    std::wstring n = (slash == std::wstring::npos) ? src : src.substr(slash + 1);
-    if (n.empty()) n = src;
-    return n;
+    return playlistNameFromSource(src, isUrl);  // ui/PlaylistName.h — never the query (an Xtream login)
 }
 
 void startPlaylistWorker(AppState* st, const std::wstring& source, bool isUrl,

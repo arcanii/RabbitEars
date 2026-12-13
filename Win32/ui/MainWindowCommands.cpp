@@ -50,6 +50,7 @@ namespace Gdiplus { using std::min; using std::max; }
 #include "platform/WakeScheduler.h"
 #include "resource.h"
 #include "version.h"
+#include "ui/AgentControl.h"
 #include "ui/BufferMeter.h"
 #include "ui/ChannelGridControl.h"
 #include "ui/Dialogs.h"
@@ -1051,7 +1052,7 @@ static std::vector<ScheduledRecording> listSchedulesAsDecided(AppState* st) {
     return rows;
 }
 
-void applyViewMode(AppState* st, ViewMode mode) {
+bool applyViewMode(AppState* st, ViewMode mode, bool askUser) {
     reapDyingPanes(st, /*force=*/false);  // clear any finished leftovers from a previous switch
     // A mode switch tears down every pane except pane 0 — including their RECORDERS (the async
     // teardown enqueues a recorder stop). Never kill a background recording silently: confirm
@@ -1061,13 +1062,14 @@ void applyViewMode(AppState* st, ViewMode mode) {
         for (size_t i = 1; i < st->panes.size(); ++i)
             if (st->panes[i]->player.isRecording()) ++recCount;
         if (recCount > 0) {
+            if (!askUser) return false;
             wchar_t msg[160];
             // The count is baked as "(s)" in the template — Japanese has no plural and the old
             // runtime %s "s" suffix leaked a stray Latin s into the Japanese string.
             swprintf_s(msg, tr(i18n::StringId::ViewSwitchStopRecordingConfirm).c_str(), recCount);
             if (MessageBoxW(st->hwnd, msg, tr(i18n::StringId::AppName).c_str(),
                             MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) != IDYES)
-                return;
+                return false;
             if (st->activeScheduleId != 0 && st->schedulePane >= 1) {
                 // Ownership is released below regardless, so a lost Done here would orphan the row
                 // at Recording and block every other schedule until its stop time. The owning row
@@ -1123,6 +1125,7 @@ void applyViewMode(AppState* st, ViewMode mode) {
     setActivePane(st, 0);
     layout(st->hwnd, st);
     InvalidateRect(st->hwnd, nullptr, TRUE);
+    return true;
 }
 
 std::wstring recordingsDir() {
@@ -1168,30 +1171,35 @@ std::wstring recordingPath(const std::wstring& channelName, const std::wstring& 
     return recordingsDir() + L"\\" + name + L" - " + ts + ext;
 }
 
-void onToggleRecord(AppState* st) {
+void onToggleRecord(AppState* st) { toggleRecordInPane(st, st->active); }
+
+std::wstring toggleRecordInPane(AppState* st, int idx) {
+    if (idx < 0 || idx >= static_cast<int>(st->panes.size())) return {};
+    VideoPane& p = *st->panes[idx];
+    const bool active = idx == st->active;  // only the active pane's state is on the Record button
     // Recording is PER-PANE: the button toggles the ACTIVE pane's recorder, and other panes'
     // recordings run concurrently (each pane's player owns an independent recorder). A scheduled
     // recording only blocks the pane it is recording on — that pane's recorder belongs to the
     // scheduler, but any other pane records freely alongside it.
-    if (st->activeScheduleId != 0 && st->schedulePane == st->active) {
+    if (st->activeScheduleId != 0 && st->schedulePane == idx) {
         setStatus(st, tr(i18n::StringId::StatusScheduleOwnsPane));
-        return;
+        return {};
     }
-    if (st->ap().player.isRecording()) {
-        const std::wstring file = st->ap().player.recordingFile();
-        st->ap().player.stopRecording();
-        SetWindowTextW(st->btnRec, kGlyphRecord);
+    if (p.player.isRecording()) {
+        const std::wstring file = p.player.recordingFile();
+        p.player.stopRecording();
+        if (active) SetWindowTextW(st->btnRec, kGlyphRecord);
         setStatus(st, trf(i18n::StringId::StatusRecordingSaved, { file }));
         syncKeepAwake(st);  // another pane may still be recording — re-derive, don't assume
-        return;
+        return {};
     }
-    if (st->ap().catchup) {  // a programme from the archive, not a channel: nothing to record live
+    if (p.catchup) {  // a programme from the archive, not a channel: nothing to record live
         setStatus(st, tr(i18n::StringId::StatusCatchupNoRecord));
-        return;
+        return {};
     }
-    if (st->ap().nowPlaying.id == 0) {
+    if (p.nowPlaying.id == 0) {
         setStatus(st, tr(i18n::StringId::StatusPlayChannelFirst));
-        return;
+        return {};
     }
     // 🔴 max_connections:1 — the recorder is a SECOND libVLC player with its own socket, so a
     // recording starting under a running sync is the same collision as playback starting under
@@ -1200,13 +1208,34 @@ void onToggleRecord(AppState* st) {
     std::wstring ext;
     std::string mux;
     formatToExtMux(st->recFormat, ext, mux);
-    const std::wstring path = recordingPath(st->ap().nowPlaying.name, ext);
-    if (st->ap().player.startRecording(st->ap().nowPlaying.streamUrl, st->ap().nowPlaying.userAgent,
-                                  st->ap().nowPlaying.referrer, path, mux)) {
-        SetWindowTextW(st->btnRec, kGlyphStop);
-        setStatus(st, trf(i18n::StringId::StatusRecordingNow, { st->ap().nowPlaying.name, path }));
+    const std::wstring path = recordingPath(p.nowPlaying.name, ext);
+    if (p.player.startRecording(p.nowPlaying.streamUrl, p.nowPlaying.userAgent, p.nowPlaying.referrer, path,
+                                mux)) {
+        if (active) SetWindowTextW(st->btnRec, kGlyphStop);
+        setStatus(st, trf(i18n::StringId::StatusRecordingNow, { p.nowPlaying.name, path }));
         syncKeepAwake(st);  // don't let the machine sleep out from under a manual recording
+        return path;
     }
+    return {};
+}
+
+void stopPanePlayback(AppState* st, int idx) {
+    if (idx < 0 || idx >= static_cast<int>(st->panes.size())) return;
+    VideoPane& p = *st->panes[idx];
+    p.player.stop();
+    p.nowPlayingId = 0;
+    p.catchup = false;
+    p.lastEvent = PaneEvent::None;
+    if (idx != st->active) return;  // a background pane: the strip, meters and status belong to the active one
+    channelGridSetNowPlaying(st->grid, 0);
+    bufferMeterSetHealth(st->bufferMeter, 0);
+    resetStatMeters(st);
+    // Explicitly, not via updateSeekUi: stop() is ASYNCHRONOUS, so the
+    // player's atomics may still say "seekable" for another beat — and no
+    // event ever follows a stop (doStop detaches the callbacks first), so
+    // this is the only chance to retire the bar.
+    if (resetSeekUi(st)) layout(st->hwnd, st);
+    setStatus(st, tr(i18n::StringId::StatusStopped));
 }
 
 // Stop the recorder owned by the ACTIVE schedule and release ownership. Per-pane recording:
@@ -2295,6 +2324,12 @@ void showSettingsMenu(HWND hwnd, AppState* st, const RECT& anchor) {
     AppendMenuW(langMenu, MF_STRING | (st->uiLanguage == L"zh-HK" ? chk : 0u), ID_LANG_ZH_HK,
                 tr(StringId::LangTraditionalChineseHK).c_str());
 
+    // AI Agents submenu: agent control (ui/AgentControl, docs/AGENT_CONTROL.md) | its setup command.
+    HMENU agentsMenu = CreatePopupMenu();
+    AppendMenuW(agentsMenu, MF_STRING | (agentControlWanted(st) ? chk : 0u) | (st->db.isOpen() ? 0u : MF_GRAYED),
+                ID_AGENT_CONTROL, tr(StringId::MenuAgentControlAllow).c_str());
+    AppendMenuW(agentsMenu, MF_STRING, ID_AGENT_COPY_SETUP, tr(StringId::MenuAgentControlCopySetup).c_str());
+
     // ---- assemble the top-level menu (grouped, mac-style) ----
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, ID_OPEN_FILE, tr(StringId::MenuOpenFile).c_str());
@@ -2309,6 +2344,7 @@ void showSettingsMenu(HWND hwnd, AppState* st, const RECT& anchor) {
     AppendMenuW(m, MF_POPUP, reinterpret_cast<UINT_PTR>(layoutMenu), tr(StringId::MenuLayout).c_str());
     AppendMenuW(m, MF_POPUP, reinterpret_cast<UINT_PTR>(metersMenu), tr(StringId::MenuMetersSubmenu).c_str());
     AppendMenuW(m, MF_STRING, ID_SYSTEM_SETTINGS, tr(StringId::MenuSystemSettings).c_str());
+    AppendMenuW(m, MF_POPUP, reinterpret_cast<UINT_PTR>(agentsMenu), tr(StringId::MenuAgentControlSubmenu).c_str());
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_POPUP, reinterpret_cast<UINT_PTR>(langMenu), tr(StringId::MenuLanguage).c_str());
 #ifdef RABBITEARS_THEME_ENGINE
@@ -2480,6 +2516,12 @@ void showSettingsMenu(HWND hwnd, AppState* st, const RECT& anchor) {
             break;
         case ID_SYSTEM_SETTINGS:
             onSystemSettings(st);
+            break;
+        case ID_AGENT_CONTROL:
+            onToggleAgentControl(st);
+            break;
+        case ID_AGENT_COPY_SETUP:
+            onCopyAgentSetup(st);
             break;
         case ID_PIP_ALWAYS_ON_TOP:
             onTogglePipAlwaysOnTop(st);

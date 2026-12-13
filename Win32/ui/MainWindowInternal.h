@@ -63,6 +63,10 @@ constexpr UINT WM_APP_EPG_STORED = WM_APP + 11;
 // Xtream VOD sync worker -> UI thread: a playlist's catch-up flags were just written (before the films,
 // which can take minutes more) — re-read them now. Carries nothing.
 constexpr UINT WM_APP_VOD_ARCHIVE = WM_APP + 12;
+// Agent control (ui/AgentControl): lines from the rabbitears-mcp relay, read by platform/McpPipe's I/O
+// threads, are waiting to run on the UI thread. Carries nothing — the lines wait in the pipe's own queue.
+// +13: the next id after WM_APP_VOD_ARCHIVE.
+constexpr UINT WM_APP_MCP = WM_APP + 13;
 constexpr UINT_PTR kSchedulerTimer = 0xA2;    // recording-scheduler tick (~30s; not theme-gated)
 constexpr UINT_PTR kSupportPromptTimer = 0xA3;  // ONE-SHOT: the "support RabbitEars" tip prompt
 constexpr UINT_PTR kSearchDebounceTimer = 0xA4;  // ONE-SHOT: coalesce a typing burst in the search box
@@ -108,6 +112,10 @@ constexpr int ID_METER_SIZE_XLARGE = 2036;  // 72 dp
 constexpr int ID_METER_BRIDGE = 2037;       // check: the pop-out meter bridge window (ui/MeterBridge)
 constexpr int ID_METER_LABELS = 2038;       // check: each meter's name under it (ui/MeterLabels); in the same gap
 constexpr int ID_METER_TANK_DOTS = 2039;    // check: the data-flow tank's dots grow with the meter (BufferMeter.h)
+// Settings → AI Agents (agent control, ui/AgentControl) — 2040/2041, from the genuine 2040..2043 gap
+// (2034..2039 are the Meters items above; 2044 is ID_METERS_SETUP). 2042/2043 stay free.
+constexpr int ID_AGENT_CONTROL = 2040;     // check: Allow Agent Control (setting agent_control)
+constexpr int ID_AGENT_COPY_SETUP = 2041;  // Copy Claude Code Setup Command (to the clipboard)
 constexpr int ID_METERS_SETUP = 2044;  // Settings → Meters… (opens the full setup dialog)
 constexpr int ID_VIDEO_ONLY = 2046;    // Settings → Video only (hide all chrome; dbl-click/Esc restores)
 constexpr int ID_EPG_REFRESH = 2047;   // Settings → Refresh Guide (fetch XMLTV for enabled playlists)
@@ -287,6 +295,12 @@ struct EpgResult {
     std::wstring indexError;
 };
 
+// The last playback event a pane's player posted that VlcPlayer keeps no getter for — agent control's
+// get_status reads it (ui/AgentControl). Set from WM_APP_VLC for EVERY pane, before the active-pane filter;
+// set to Requested when the pane is played into (playChannelInPane; Opening keeps it, Playing clears it) and
+// cleared when it is stopped (stopPanePlayback).
+enum class PaneEvent : unsigned char { None, Requested, Paused, Ended, Error };  // Requested: asked to play, not yet Playing
+
 // One video pane: its own surface window + libVLC player (sharing AppState::engine) + the
 // channel currently in it. Split view / PIP hold several; Single holds one. Heap-allocated
 // because VlcPlayer owns a worker thread (so it isn't movable), and addressed by index —
@@ -302,6 +316,7 @@ struct VideoPane {
     // status line should say (not "stream ended", and never "dead": nowPlayingId is 0).
     bool         catchup = false;
     bool         catchupPlayed = false;
+    PaneEvent    lastEvent = PaneEvent::None;  // see PaneEvent
     bool         floating = false;  // PIP: a top-level owned popup that composites OVER the big
                                     // pane's libVLC surface (a child sibling gets occluded by it).
     // Pool of kVoutHostClass child windows (all filling the pane, all hidden except the live one)
@@ -313,6 +328,8 @@ struct VideoPane {
 
 // Whether a pane has a stream loaded: a channel (its id), or a catch-up programme (id 0, see above).
 inline bool paneHasStream(const VideoPane& p) { return p.nowPlayingId != 0 || p.catchup; }
+
+struct AgentHost;  // ui/AgentControl.cpp — agent control's pipe, protocol and AppControl
 
 struct AppState {
     Database   db;
@@ -496,6 +513,9 @@ struct AppState {
     Panel       panelDropTo = Panel::Nav;
     DockSide    panelDropSide = DockSide::Left;
     bool        panelDropValid = false;
+    // Agent control (ui/AgentControl): made the first time it is turned on, kept for the app's lifetime.
+    // Declared LAST, so it is destroyed first. (shared_ptr: AgentHost is complete only in its own file.)
+    std::shared_ptr<AgentHost> agent;
 };
 
 struct BtnRect {
@@ -607,11 +627,21 @@ void toggleVideoOnly(AppState* st);
 VideoPane* addPane(HWND hwnd, AppState* st, int index, bool floating = false);
 HWND makeVoutHost(AppState* st, int paneIdx);  // UI thread: create + register one pane vout host
 void setActivePane(AppState* st, int idx);
-void applyViewMode(AppState* st, ViewMode mode);
+// False when nothing changed: a background pane records and the user said No — or, with askUser false (an
+// agent's call), it records at all: an agent never answers that question for the user.
+bool applyViewMode(AppState* st, ViewMode mode, bool askUser = true);
 void reapDyingPanes(AppState* st, bool force);  // reap async-torn-down panes (force at exit)
 std::wstring recordingsDir();
 std::wstring recordingPath(const std::wstring& channelName, const std::wstring& ext);
 void onToggleRecord(AppState* st);
+// The Record button's body for pane `idx`, without moving the audio focus: start recording what it plays,
+// or stop its recording — refusing (on the status line) when the scheduler owns that pane's recorder, it
+// plays a catch-up programme, or it has nothing to record. Returns the file being written when it STARTED a
+// recording, else empty.
+std::wstring toggleRecordInPane(AppState* st, int idx);
+// The Stop button's body for pane `idx`: its player, and — for the active pane — the transport strip,
+// meters, scrub bar and status line too. A recording in the pane goes on, as with the button.
+void stopPanePlayback(AppState* st, int idx);
 void onSchedulerTick(AppState* st);
 // Write every lost terminal schedule status once more (see AppState::unsyncedScheduleStatus).
 // Returns true when a write was attempted and LOST — the writer lock is evidently held, so a caller

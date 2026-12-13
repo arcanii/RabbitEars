@@ -9,6 +9,7 @@
 #include <map>
 #include <optional>
 
+#include "core/GuideSources.h"  // splitGuideUrls — a playlist's guide links, for agentPlaylistName
 #include "core/Json.h"
 #include "db/Database.h"
 #include "mcp/AppControl.h"
@@ -17,6 +18,7 @@
 #include "models/ScheduledRecording.h"
 #include "platform/Encoding.h"
 #include "platform/Log.h"
+#include "platform/UrlRedact.h"  // agentPlaylistName — a login in a playlist's NAME
 
 namespace rabbitears::mcp {
 
@@ -124,14 +126,25 @@ const std::vector<ToolSpec> kTools = {
 
     {"set_recording", "Record now",
      "Start or stop recording the channel playing in a pane (the active one unless pane is given). "
-     "Recordings are saved to ~/Movies/RabbitEars. Recording opens a second connection to the provider.",
+#if defined(_WIN32)
+     "Recordings are saved to the user's Videos\\RabbitEars folder. "
+#else
+     "Recordings are saved to ~/Movies/RabbitEars. "
+#endif
+     "Recording opens a second connection to the provider.",
      nullptr,
      false, false, true, true},
 
     {"schedule_recording", "Schedule a recording",
      "Queue a recording of a channel between two times - typically a programme found with search_guide or "
+#if defined(_WIN32)
+     "whats_on. It runs while RabbitEars is open and the computer is awake - and, when the user's \"Wake "
+     "this PC to record\" setting is on (the default), Windows also wakes a sleeping PC and opens RabbitEars "
+     "for it. The result's note says which applies. One scheduled recording runs at a time.",
+#else
      "whats_on. It runs only while RabbitEars is open and the computer is awake, and one scheduled "
      "recording runs at a time.",
+#endif
      nullptr,
      false, false, false, true},
 
@@ -201,7 +214,13 @@ ServerInfo serverInfo(const std::string& version) {
         "RabbitEars is the user's IPTV player: live TV channels from their own playlists. Find a channel with "
         "search_channels (or browse list_groups), then play_channel with its id; get_status shows what each "
         "video pane is playing. For the TV guide use search_guide and whats_on; schedule_recording and "
+#if defined(_WIN32)
+        "add_series_rule queue recordings, which run while RabbitEars is open and the computer is awake - and, "
+        "when the user's \"Wake this PC to record\" setting is on, Windows also wakes a sleeping PC and opens "
+        "RabbitEars for them (each result's note says which applies). "
+#else
         "add_series_rule queue recordings, which run only while RabbitEars is open and the computer is awake. "
+#endif
         "Times are ISO 8601 in the user's local time zone, and you may give times the same way (the offset is "
         "optional). Playing or recording opens a connection to the user's IPTV provider, and many providers "
         "allow only one or two at a time - check get_status before starting another.";
@@ -640,6 +659,66 @@ std::string listGroups(AppControl& app, const JsonValue& a) {
     return toolResult(w.str());
 }
 
+// The parts of an http(s) URL agentPlaylistName needs: "user:pass@" (or empty), host[:port], path segments.
+struct UrlParts {
+    std::wstring              userinfo, host;
+    std::vector<std::wstring> segments;
+};
+UrlParts splitUrl(const std::wstring& url) {
+    UrlParts u;
+    const std::wstring s = url.substr(0, url.find_first_of(L"?#"));
+    const size_t scheme = s.find(L"://");
+    if (scheme == std::wstring::npos) return u;
+    const size_t pathAt = s.find(L'/', scheme + 3);
+    std::wstring authority =
+        s.substr(scheme + 3, pathAt == std::wstring::npos ? std::wstring::npos : pathAt - scheme - 3);
+    if (const size_t at = authority.find_last_of(L'@'); at != std::wstring::npos) {
+        u.userinfo = authority.substr(0, at + 1);
+        authority.erase(0, at + 1);
+    }
+    u.host = authority;
+    for (size_t i = pathAt == std::wstring::npos ? s.size() : pathAt + 1; i < s.size();) {
+        const size_t j = s.find(L'/', i);
+        const size_t e = j == std::wstring::npos ? s.size() : j;
+        if (e > i) u.segments.push_back(s.substr(i, e - i));
+        if (j == std::wstring::npos) break;
+        i = j + 1;
+    }
+    return u;
+}
+
+// 🔒 A playlist's name as an agent sees it. Windows before 0.2.22 named a playlist added by URL after the
+// URL's last segment, query included — "get.php?username=…&password=…" — and those names are still in
+// libraries; mac names one with no file segment after its host, user-info included. So, for a name the
+// source URL itself contains: cut it at the query or fragment; and when what is left is a script
+// (get.php, which names nothing) or a bare path segment that may BE a login or token (…/USER/PASS,
+// …/m3u/<token> — any extension-less segment but the endpoint words m3u / m3u_plus), the host instead.
+// Then, in any name: the URL's "user:pass@" removed, and every login the playlist's URL and guide links
+// carry (user-info, credential-named query values — platform/UrlRedact) masked wherever it stands as a
+// whole token. A name the user gave is left alone unless it holds one of those.
+std::wstring agentPlaylistName(const Playlist& p) {
+    std::wstring n = p.name;
+    const UrlParts u = splitUrl(p.sourceUrl);
+    if (!p.sourceUrl.empty() && !n.empty() && p.sourceUrl.find(n) != std::wstring::npos) {
+        const size_t q = n.find_first_of(L"?#");
+        if (q != std::wstring::npos) n.erase(q);
+        const std::wstring low = lowerAscii(n);
+        const bool script = low.size() >= 4 && low.compare(low.size() - 4, 4, L".php") == 0;
+        const bool bareSegment = n.find(L'.') == std::wstring::npos && low != L"m3u" && low != L"m3u_plus" &&
+                                 std::find(u.segments.begin(), u.segments.end(), n) != u.segments.end();
+        if (!u.host.empty() && (script || bareSegment)) n = u.host;
+    }
+    if (!u.userinfo.empty())
+        for (size_t at; (at = n.find(u.userinfo)) != std::wstring::npos;) n.erase(at, u.userinfo.size());
+    std::vector<std::wstring> secrets = urlCredentials(p.sourceUrl);
+    for (const std::wstring& g : splitGuideUrls(p.epgUrl))
+        for (std::wstring& s : urlCredentials(g)) secrets.push_back(std::move(s));
+    std::sort(secrets.begin(), secrets.end(),
+              [](const std::wstring& a, const std::wstring& b) { return a.size() > b.size(); });
+    n = redactUrls(n, secrets);
+    return n.empty() ? L"Playlist " + std::to_wstring(p.id) : n;
+}
+
 std::string listPlaylists(AppControl& app) {
     Database& db = requireDb(app);
     JsonWriter w;
@@ -647,7 +726,7 @@ std::string listPlaylists(AppControl& app) {
     for (const Playlist& p : db.listPlaylists()) {  // 🔒 source URL / path and guide URL left out
         w.beginObject()
             .key("id").value(p.id)
-            .key("name").value(p.name)
+            .key("name").value(agentPlaylistName(p))
             .key("channel_count").value(p.channelCount)
             .key("enabled").value(p.enabled)
             .key("has_guide").value(!p.epgUrl.empty());
@@ -656,6 +735,69 @@ std::string listPlaylists(AppControl& app) {
     }
     w.endArray().endObject();
     return toolResult(w.str());
+}
+
+// ---- Lapsed guide notes ------------------------------------------------------------------------
+// An empty schedule or search reads to an agent as "nothing is on". When the reason is that the stored
+// guide ran out (no refresh for days), say so: the agent can tell the user instead of the wrong answer.
+// Asked only when a result is empty, so a normal call pays nothing for it.
+constexpr const char* kRefreshHint = " The user can update it in RabbitEars with Refresh Guide.";
+constexpr const char* kSetGuideHint = " The user can add one in RabbitEars with Set Guide URL.";
+
+// The hint that can help: Refresh Guide when the playlist has a guide link, Set Guide URL when it has none
+// (its old programmes stay when a link is cleared — a refresh would have nothing to fetch).
+const char* guideHint(Database& db, long long playlistId) {
+    for (const Playlist& p : db.listPlaylists())
+        if (p.id == playlistId) return p.epgUrl.empty() ? kSetGuideHint : kRefreshHint;
+    return kRefreshHint;
+}
+
+// whats_on found nothing for a channel that has a guide id. Empty when the channel has listings ahead
+// (a gap, or a window that ends before its next programme) — checked first: one channel's rows.
+std::string emptyScheduleNote(Database& db, const Channel& c, long long now) {
+    const long long channelEnd = db.guideEndUtc(c.playlistId, c.tvgId);  // matched as the TV Guide matches
+    if (channelEnd > now) return {};
+    if (!db.guideHasProgrammesAfter(c.playlistId, now)) {  // the whole guide has lapsed, or there is none
+        const long long playlistEnd = db.guideEndUtc(c.playlistId);
+        if (playlistEnd == 0)
+            return std::string("No TV guide data is loaded for this channel's playlist.") + guideHint(db, c.playlistId);
+        return "The TV guide data ran out at " + formatLocalTime(playlistEnd) + ", so nothing after that is known." +
+               guideHint(db, c.playlistId);
+    }
+    if (channelEnd == 0) return "The TV guide has no listings for this channel.";
+    return "The TV guide's listings for this channel ran out at " + formatLocalTime(channelEnd) + "." +
+           guideHint(db, c.playlistId);
+}
+
+// search_guide found nothing. Empty when every enabled playlist's guide reaches past now.
+std::string emptySearchNote(Database& db, long long now) {
+    long long latest = 0;
+    std::vector<std::pair<std::wstring, long long>> lapsed;  // agentPlaylistName, end
+    bool anyCurrent = false;
+    for (const Playlist& p : db.listPlaylists()) {
+        if (!p.enabled) continue;
+        if (db.guideHasProgrammesAfter(p.id, now)) {  // current: no need for its end
+            anyCurrent = true;
+            continue;
+        }
+        const long long end = db.guideEndUtc(p.id);
+        if (end == 0) continue;
+        latest = std::max(latest, end);
+        lapsed.emplace_back(agentPlaylistName(p), end);
+    }
+    if (latest == 0 && !anyCurrent)
+        return "No TV guide data is loaded, so there is nothing to search. The user can add a guide in "
+               "RabbitEars with Set Guide URL, or update one with Refresh Guide.";
+    if (!anyCurrent)
+        return "The TV guide data ran out at " + formatLocalTime(latest) +
+               ", so no upcoming programmes are known." + kRefreshHint;
+    if (lapsed.empty()) return {};
+    std::string names;
+    for (const auto& [name, end] : lapsed) {
+        if (!names.empty()) names += ", ";
+        names += "\"" + utf8FromWide(name) + "\" (ran out at " + formatLocalTime(end) + ")";
+    }
+    return "The TV guide for " + names + " is out of date, so its channels could not match." + kRefreshHint;
 }
 
 std::string whatsOn(AppControl& app, const JsonValue& a) {
@@ -668,12 +810,17 @@ std::string whatsOn(AppControl& app, const JsonValue& a) {
     w.beginObject().key("channel");
     writeChannel(w, c);
     w.key("programmes").beginArray();
+    std::vector<Programme> programmes;
     if (!c.tvgId.empty())
-        for (const Programme& p : db.programmesForChannel(c.playlistId, c.tvgId, now, now + hours * 3600, limit))
-            writeProgramme(w, p, now);
+        programmes = db.programmesForChannel(c.playlistId, c.tvgId, now, now + hours * 3600, limit);
+    for (const Programme& p : programmes) writeProgramme(w, p, now);
     w.endArray();
-    if (c.tvgId.empty())
+    if (c.tvgId.empty()) {
         w.key("note").value("This channel has no guide ID, so it has no TV guide data.");
+    } else if (programmes.empty()) {
+        const std::string note = emptyScheduleNote(db, c, now);
+        if (!note.empty()) w.key("note").value(note);
+    }
     w.endObject();
     return toolResult(w.str());
 }
@@ -710,7 +857,12 @@ std::string searchGuide(AppControl& app, const JsonValue& a) {
         }
         w.endObject();
     }
-    w.endArray().key("truncated").value(truncated).endObject();
+    w.endArray().key("truncated").value(truncated);
+    if (hits.empty()) {
+        const std::string note = emptySearchNote(db, now);
+        if (!note.empty()) w.key("note").value(note);
+    }
+    w.endObject();
     return toolResult(w.str());
 }
 
@@ -758,6 +910,13 @@ std::string listRecordings(AppControl& app, const JsonValue& a) {
 
 // ---- action tools ---------------------------------------------------------------------------------
 
+// The scheduling tools' note when the app can wake to record (AppControl::canWakeToRecord).
+constexpr const char* kWakeNote =
+    "It records even if RabbitEars is closed or the computer is asleep: Windows wakes the PC from sleep and opens "
+    "RabbitEars shortly before (two minutes ahead when there is time). It cannot wake a PC that is shut down or "
+    "hibernating, the user must be signed "
+    "in, and the power plan must allow wake timers.";
+
 std::string playChannel(AppControl& app, const JsonValue& a) {
     Database& db = requireDb(app);
     const Channel c = resolveChannel(db, a);
@@ -796,10 +955,13 @@ std::string setView(AppControl& app, const JsonValue& a) {
     const auto full = optBool(a, "fullscreen");
     if (!layout && !full) fail("Give layout (single, split or pip) and/or fullscreen.");
     if (layout) {
-        if (*layout == "single") app.setLayout(ViewLayout::Single);
-        else if (*layout == "split") app.setLayout(ViewLayout::Split);
-        else if (*layout == "pip") app.setLayout(ViewLayout::Pip);
+        ViewLayout l = ViewLayout::Single;
+        if (*layout == "single") l = ViewLayout::Single;
+        else if (*layout == "split") l = ViewLayout::Split;
+        else if (*layout == "pip") l = ViewLayout::Pip;
         else fail("layout must be single, split or pip.");
+        if (const std::string why = app.layoutBlocked(l); !why.empty()) fail(why);
+        app.setLayout(l);
     }
     if (full) app.setFullscreen(*full);
     const AppStatus st = app.status();
@@ -878,7 +1040,7 @@ std::string scheduleRecording(AppControl& app, const JsonValue& a) {
         w.key("warning").value("This overlaps " + std::to_string(overlaps) +
                                " other scheduled recording(s). RabbitEars records one scheduled programme at a "
                                "time, so one of them will be missed.");
-    w.key("note").value("It records only while RabbitEars is open and the computer is awake.");
+    w.key("note").value(app.canWakeToRecord() ? kWakeNote : "It records only while RabbitEars is open and the computer is awake.");
     w.endObject();
     return toolResult(w.str());
 }
@@ -914,8 +1076,10 @@ std::string addSeriesRule(AppControl& app, const JsonValue& a) {
             .key("channel").value(c.name)
         .endObject()
         .key("recordings_queued").value(queued)
-        .key("note").value("New airings are queued as the TV guide refreshes. Recordings run only while RabbitEars "
-                           "is open and the computer is awake.")
+        .key("note").value(std::string("New airings are queued as the TV guide refreshes. ") +
+                           (app.canWakeToRecord() ? kWakeNote
+                                                  : "Recordings run only while RabbitEars is open and the computer is "
+                                                    "awake."))
         .endObject();
     return toolResult(w.str());
 }

@@ -4293,5 +4293,17 @@
     "cluster": "MacUI",
     "placeholders": [],
     "comment": "Alert button that switches agent control on."
+  },
+  {
+    "id": "AgentControlConfirmBodyWin",
+    "cluster": "Dialogs",
+    "placeholders": [],
+    "comment": "Windows: the body of the Yes/No question asked before agent control is switched on (Settings > AI Agents > Allow Agent Control); the AgentControlConfirmTitle question is shown above it. What an agent can and cannot do. 'Claude Code' is a product name. The Windows twin of AgentControlConfirmBody (which says 'Mac')."
+  },
+  {
+    "id": "StatusAgentSetupCopiedWin",
+    "cluster": "Status",
+    "placeholders": [],
+    "comment": "Windows status bar, after Settings > AI Agents > Copy Claude Code Setup Command put the command on the clipboard. PowerShell and Command Prompt are the Windows programs' names. The Windows twin of StatusAgentSetupCopied (which says Terminal)."
   }
 ]

@@ -7,16 +7,18 @@
 # RabbitEarsPlatformWin — the Windows platform layer the core deliberately
 # excludes: WinHTTP download (Http.cpp) + the %LOCALAPPDATA% db path (Paths.cpp,
 # which implements Database::defaultDbPath) + a named time zone's offset (TimeZone.cpp — catch-up
-# URLs; it implements the seam ../common/platform/TimeZone.h, which mac implements too). Linked by the CLI
-# and the GUI. The macOS peers are ../mac/platform/*. Log-credential masking
+# URLs; it implements the seam ../common/platform/TimeZone.h, which mac implements too) + agent control's
+# named pipe (McpPipe.cpp — docs/AGENT_CONTROL.md; the server the app runs, the client the relay uses).
+# Linked by the CLI, the GUI and the rabbitears-mcp relay. The macOS peers are ../mac/platform/*. Log-credential masking
 # (platform/UrlRedact.{h,cpp}, platform/LogSecrets.h) moved to ../common/platform — it is pure,
 # and the mac log sink uses it too; the same "platform/…" include names still resolve.
 # ---------------------------------------------------------------------------
 add_library(RabbitEarsPlatformWin STATIC
   platform/Http.cpp
+  platform/McpPipe.cpp
   platform/Paths.cpp
   platform/TimeZone.cpp)
-target_link_libraries(RabbitEarsPlatformWin PUBLIC RabbitEarsCore shell32 ole32 winhttp)
+target_link_libraries(RabbitEarsPlatformWin PUBLIC RabbitEarsCore shell32 ole32 winhttp advapi32)
 # Win32/ as an include root: for this library's own sources (platform/TimeZone.h and HttpProgress.h
 # moved to ../common/platform — seams both platforms implement) and, PUBLIC, for the CLI. The GUI targets add it too.
 target_include_directories(RabbitEarsPlatformWin PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -32,6 +34,17 @@ target_include_directories(RabbitEarsPlatformWin PUBLIC "${CMAKE_CURRENT_SOURCE_
 add_executable(RabbitEarsCli cli/RabbitEarsCli.cpp cli/XtreamRecon.cpp)
 target_link_libraries(RabbitEarsCli PRIVATE RabbitEarsPlatformWin)
 add_test(NAME selftest COMMAND RabbitEarsCli --selftest)  # peer of mac/'s selftest
+
+# ---------------------------------------------------------------------------
+# rabbitears-mcp — the stdio MCP server an AI agent's client launches (docs/AGENT_CONTROL.md): it answers
+# initialize / tools/list itself and forwards tool calls to the running app over its named pipe
+# (platform/McpPipe). Built ALWAYS — it needs no libVLC — and, like every target here, into build/Win32,
+# so it lands beside RabbitEars.exe, where the app's "Copy Claude Code Setup Command" and the installer
+# expect it. The peer of mac/'s rabbitears-mcp.
+# ---------------------------------------------------------------------------
+add_executable(rabbitears-mcp tools/McpRelay.cpp)
+target_include_directories(rabbitears-mcp PRIVATE "${CMAKE_BINARY_DIR}/generated")  # version.h
+target_link_libraries(rabbitears-mcp PRIVATE RabbitEarsPlatformWin)
 
 # ---------------------------------------------------------------------------
 # RabbitEars — the Win32 GUI app. Gated behind RABBITEARS_BUILD_GUI because it
@@ -70,6 +83,7 @@ if(RABBITEARS_BUILD_GUI)
 
   add_executable(RabbitEars WIN32
     WinMain.cpp
+    ui/AgentControl.cpp
     ui/MainWindow.cpp
     ui/MainWindowChrome.cpp
     ui/MainWindowCommands.cpp

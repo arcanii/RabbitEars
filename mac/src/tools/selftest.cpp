@@ -3216,6 +3216,30 @@ int main() {
                        r.body["programmes"][0]["channel"]["id"].asInt64() == bbc,
                    "search_guide: finds the programme and resolves the channel it airs on");
 
+            // A guide that has run out reads as "nothing on" unless the result says so (asked only when empty).
+            r = call("whats_on", "{\"channel_id\":" + std::to_string(bbc) + "}");
+            expect(!r.err && r.body["programmes"].size() > 0 && !r.body.has("note"),
+                   "whats_on: a current schedule carries no note");
+            r = call("search_guide", R"({"query":"no such show"})");
+            expect(!r.err && r.body["programmes"].size() == 0 && !r.body.has("note"),
+                   "search_guide: nothing found in a current guide carries no note");
+            app.fixedNow = now + 3600;  // CNN's listings ended at now+3540, BBC's run to now+9000
+            r = call("whats_on", "{\"channel_id\":" + std::to_string(cnn) + "}");
+            expect(!r.err && r.body["programmes"].size() == 0 &&
+                       r.body["note"].asString().find("this channel ran out") != std::string::npos,
+                   "whats_on: a channel whose own listings ended says so, the guide still current");
+            app.fixedNow = now + 20000;  // past everything the guide holds
+            r = call("whats_on", "{\"channel_id\":" + std::to_string(bbc) + "}");
+            expect(!r.err && r.body["programmes"].size() == 0 &&
+                       r.body["note"].asString().find("guide data ran out") != std::string::npos &&
+                       r.body["note"].asString().find("Refresh Guide") != std::string::npos,
+                   "whats_on: a lapsed guide says when it ran out and how the user refreshes it");
+            r = call("search_guide", R"({"query":"eastend"})");
+            expect(!r.err && r.body["programmes"].size() == 0 &&
+                       r.body["note"].asString().find("guide data ran out") != std::string::npos,
+                   "search_guide: a lapsed guide says so instead of an unexplained empty result");
+            app.fixedNow = now;
+
             r = call("set_favourite", "{\"channel_id\":" + std::to_string(cnn) + ",\"favourite\":true}");
             expect(!r.err && r.body["channel"]["favourite"].asBool() && app.favChanged == 1,
                    "set_favourite: stars the channel and tells the app");

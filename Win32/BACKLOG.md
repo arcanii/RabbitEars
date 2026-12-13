@@ -7,6 +7,57 @@ so it doesn't collide with the macOS team's root-level edits (they own `mac/`).
 
 ---
 
+## 🤖 Agent control (MCP) on Windows — 0.2.22-dev (2026-12-13)
+
+Built from `Win32/docs/AGENT_CONTROL_PROMPT.md`; the record is HANDOVER's "🤖" block, the design
+`docs/AGENT_CONTROL.md`. Left open:
+- **The wake task after an agent's schedule is not verified end to end.** `schedulesChanged` and
+  `rulesChanged` call `syncWakeFromSchedules`, as the guide's Schedule recording and Record series do, but
+  the end-to-end run (`scripts/agent-control-e2e.py`) uses a `RABBITEARS_DATA_DIR` profile, and a profile
+  never touches the wake task, by design. Check on a normal install once 0.2.22 is out, with nothing
+  else scheduled: schedule a recording from an agent, then Settings ▸ Recording ▸ Run wake task now is
+  enabled (it is for any pending schedule, so an otherwise empty queue is what makes it a test).
+- **The Windows dead-link sweep does not stand down for playback** — a click's or an agent's (mac's does).
+  Pre-existing: only `WM_DESTROY` cancels it, so on a one-connection line a sweep's probe can collide with
+  the stream the user just started.
+- **Not exercised by any test** (the self-test runs as one user on one machine):
+  `PIPE_REJECT_REMOTE_CLIENTS`; a client of another account actually being turned away (the comparison
+  itself is tested, against SYSTEM's SID); the relay turning away a foreign or Low-integrity server (the
+  integrity comparison is tested against a real Low child; the accepting path runs in every test); a
+  Low-integrity client being kept out by the pipe's (absent, so Medium) integrity label; the reuse of an
+  instance a client left at once — reviewed, not tested. Nor is `CREATE_BREAKAWAY_FROM_JOB` exercised
+  against a real MCP client's job object.
+- **Smaller points the reviews left** (2026-12-13): the 5 s recording latch is keyed by the player's
+  address, so a pane rebuilt at the same address within 5 s could inherit it; a minimized window that
+  was maximized comes back at its normal size when an agent plays into it (`SW_SHOWNOACTIVATE`, not
+  checked); the wake note follows the setting, not whether `syncWakeTask` registered the task; a
+  background pane an agent stops keeps its last frame on screen; a same-user client that floods the pipe
+  can starve its own replies and hold the UI thread in `drain`; the client and server identity checks go
+  by process id (a reuse race — `ImpersonateNamedPipeClient` would close it); a send that times out just
+  as it completed is retried, so that call can run twice (as on mac); an elevated relay with a
+  non-elevated app (or the reverse) is untested (the rule allows it: Medium or the relay's own level).
+- **From the fourth review** (of the fixes, 2026-12-13): `set_view` reports success with the layout
+  unchanged in the one case `applyViewMode(…, askUser = false)` refuses after `layoutBlocked` passed (a
+  recorder starting in between) — the reply's `layout` shows it, but `setLayout` has no way to say why;
+  the copy command does not escape `$`, a backtick or `%` in a profile path; with two connections, one
+  whose wake-up post fails can leave the other's line waiting for the next line (needs a refused
+  `PostMessage` at that instant); the end-to-end "still stopping" check passes with zero refusals (it
+  depends on the recorder still closing — every recorded run saw one); a pipe that stopped itself (its
+  name taken) shows as on in the menu (the setting) and tells the user nothing until they toggle it.
+- **From the review of the lapsed-guide notes** (2026-12-13): **whats_on (`programmesForChannel`) and get_status's
+  `on_now` (`nowNext`) match a channel's tvg-id EXACTLY**, while the TV Guide and the guide search match the
+  normalised id (before '@', lower-cased) — a channel tagged `CNN.us@SD` shows its programmes in the guide but an
+  empty `whats_on` (now without a wrong note: `guideEndUtc` falls back). Shared code (mac too): an exact query first,
+  then a normalised fallback, as `guideEndUtc` does. Also: a NON-empty `whats_on` that the guide's end cuts short says
+  nothing ("tonight" asked at 6 pm, the guide ending at 8); `guideEndUtc` reads "no rows", "a read error" and "only
+  programmes without a stop time" all as 0; the notes are read outside the result's snapshot (a refresh in between
+  could make them disagree — harmless); untested — a search where only some playlists' guides lapsed (the one note
+  that names playlists), disabled playlists, the gap case (the fixture's only gap is shorter than the 1-hour window).
+- **The Settings ▸ AI Agents menu** is GUI-only: the Yes/No question, the check mark and the copied command
+  are checked by hand (HANDOVER says whether that has happened).
+
+---
+
 ## 🔎 EPG search + calendar — the active work (owner request, 2026-09-24)
 
 The plan, what step 1 shipped, and every measurement behind it: **`Win32/HANDOVER.md` → "0.2.19-dev —
@@ -152,6 +203,23 @@ Open items this work left or found (none blocking):
   Refresh Guide (`mac/src/app/MainWindowController.mm` ~3373) still hands a multi-guide link to one
   `httpGet`, which asks the first host for a nonsense path; 2 i18n keys (649). mac routes no libVLC log,
   so the Cancellation noise does not reach it.
+  (8) **0.2.22-dev — agent control on Windows changes `common/mcp`, additively** (never compiled by Apple
+  clang yet): two `AppControl` hooks whose defaults keep mac's behaviour — `layoutBlocked(ViewLayout)`
+  (asked before every `setLayout`; "" = go ahead) and `canWakeToRecord()` (false = the "only while
+  RabbitEars is open and the computer is awake" note) — and Windows wording in `McpTools.cpp` under
+  `#if defined(_WIN32)` (mac compiles the `#else`, its text unchanged); 2 i18n keys (`…Win`, 662). Worth a
+  look on mac: its **Copy Claude Code Setup Command** puts `-e RABBITEARS_DATA_DIR=…` BEFORE the server
+  name, and Claude Code's `-e` / `--env` takes several values, so the name may be read as one more
+  (not run — read from Claude Code's own help text, whose example puts the name first, as Windows does;
+  profiles only); a mac `layoutBlocked`, if a mac layout switch can stop a recording; and mac's
+  `friendlyName` (`MainWindowController.mm` ~431), which falls back to the host WITH any `user:pass@`
+  for a URL with no file segment, and to the whole URL (query included) when even that is empty —
+  `list_playlists` now masks such names for agents (`agentPlaylistName`, shared), but the playlist list
+  still shows them. `kWakeNote` (Windows-only in effect) and `agentPlaylistName` are new in
+  `McpTools.cpp`. The lapsed-guide notes (both platforms) changed after the mac selftest got its five checks:
+  `Database::guideEndUtc(channel)` now falls back to the normalised id, `Database::guideHasProgrammesAfter` is new,
+  the notes' hints differ (Set Guide URL when a playlist has no guide link) — mac's five still hold; the three new
+  checks are Windows-only (port them to `mac/src/tools/selftest.cpp`), and none of it has met Apple clang yet.
 
 ---
 

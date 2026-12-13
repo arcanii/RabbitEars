@@ -659,5 +659,7 @@
   "StatusAgentSetupMoveFirst": "Move RabbitEars to your Applications folder first, then copy the setup command again",
   "AgentControlConfirmTitle": "Let AI agents control RabbitEars?",
   "AgentControlConfirmBody": "An AI agent you connect, such as Claude Code, will be able to search your channels and TV guide, play and stop channels, change the volume and layout, record, and schedule recordings. It can’t delete anything, and it never sees your stream addresses or provider login.\n\nOnly apps running under your own user account on this Mac can connect. You can turn this off at any time.",
-  "AgentControlConfirmAllow": "Allow"
+  "AgentControlConfirmAllow": "Allow",
+  "AgentControlConfirmBodyWin": "An AI agent you connect, such as Claude Code, will be able to search your channels and TV guide, play and stop channels, change the volume and layout, record, and schedule recordings. It can’t delete anything, and it never sees your stream addresses or provider login.\r\n\r\nOnly apps running under your own Windows account on this PC can connect. You can turn this off at any time.",
+  "StatusAgentSetupCopiedWin": "Setup command copied — paste it into PowerShell or Command Prompt"
 }

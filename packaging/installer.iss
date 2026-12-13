@@ -74,15 +74,18 @@ RestartApplications=yes
 ; Universal: bundle BOTH binary sets; the Check installs only the native arch's files, so the
 ; on-disk result matches a per-arch install exactly (one RabbitEars.exe + its DLLs + plugins).
 Source: "..\build\Win32\RabbitEars.exe"; DestDir: "{app}"; Check: not IsArm64Native; Flags: ignoreversion
+Source: "..\build\Win32\rabbitears-mcp.exe"; DestDir: "{app}"; Check: not IsArm64Native; Flags: ignoreversion
 Source: "..\build\Win32\*.dll"; DestDir: "{app}"; Check: not IsArm64Native; Flags: ignoreversion
 Source: "..\build\Win32\plugins\*"; DestDir: "{app}\plugins"; Check: not IsArm64Native; \
   Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\build-arm64\Win32\RabbitEars.exe"; DestDir: "{app}"; Check: IsArm64Native; Flags: ignoreversion
+Source: "..\build-arm64\Win32\rabbitears-mcp.exe"; DestDir: "{app}"; Check: IsArm64Native; Flags: ignoreversion
 Source: "..\build-arm64\Win32\*.dll"; DestDir: "{app}"; Check: IsArm64Native; Flags: ignoreversion
 Source: "..\build-arm64\Win32\plugins\*"; DestDir: "{app}\plugins"; Check: IsArm64Native; \
   Flags: ignoreversion recursesubdirs createallsubdirs
 #else
 Source: "{#SrcDir}\RabbitEars.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SrcDir}\rabbitears-mcp.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; Runtime DLLs (libvlc, libvlccore, WinSparkle) copied next to the exe by the build.
 Source: "{#SrcDir}\*.dll"; DestDir: "{app}"; Flags: ignoreversion
 ; libVLC auto-discovers its plugins relative to libvlc.dll — ship the whole tree.

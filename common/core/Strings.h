@@ -729,6 +729,10 @@ enum class StringId {
     AgentControlConfirmTitle,
     AgentControlConfirmBody,
     AgentControlConfirmAllow,
+    // --- Dialogs ---
+    AgentControlConfirmBodyWin,
+    // --- Status ---
+    StatusAgentSetupCopiedWin,
     Count  // sentinel — MUST stay last
 };
 

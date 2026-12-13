@@ -5,7 +5,9 @@
 #endif
 #include <windows.h>
 
+#include <cstdlib>
 #include <cwchar>
+#include <filesystem>
 
 #include "ui/MainWindow.h"
 
@@ -20,5 +22,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int nCmdShow) {
     // the single-instance mutex instead of bouncing. No feature launches it today (the language
     // switch now applies live, no restart), but the facility is kept for any future self-restart.
     const bool restart = lpCmdLine && wcsstr(lpCmdLine, L"--restart") != nullptr;
+    // A relative RABBITEARS_DATA_DIR (a development profile) would be read against whatever folder the app is
+    // in when it is next read — and Open File moves that. Pin it before anything reads it.
+    if (const wchar_t* dd = _wgetenv(L"RABBITEARS_DATA_DIR"); dd && *dd && std::filesystem::path(dd).is_relative()) {
+        std::error_code ec;
+        const std::wstring abs = std::filesystem::absolute(dd, ec).wstring();
+        if (!ec) _wputenv_s(L"RABBITEARS_DATA_DIR", abs.c_str());
+    }
     return rabbitears::runApp(hInst, nCmdShow, scheduledWake, restart);
 }

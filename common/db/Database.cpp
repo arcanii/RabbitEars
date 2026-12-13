@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "db/Database.h"
+#include "core/RecordingRules.h"  // normaliseTvgId — guideEndUtc matches a channel as the TV Guide does
 
 #include <sqlite3.h>
 
@@ -1605,6 +1606,39 @@ std::vector<Programme> Database::programmesForChannel(long long playlistId, cons
     q.bindInt(5, limit);
     while (q.step()) out.push_back(readProgramme(q));
     return out;
+}
+
+long long Database::guideEndUtc(long long playlistId, const std::wstring& channelId) {
+    if (!db_) return 0;
+    // Both shapes use idx_epg_lookup's (playlist_id[, channel_id]) prefix to find the rows, but stop_utc
+    // is not in the index: the MAX reads every programme of the playlist (or channel). MAX of an empty
+    // set is NULL, read as 0.
+    auto maxStop = [&](const char* sql, const std::wstring* id) -> long long {
+        Stmt q(db_, sql);
+        if (!q) return 0;
+        q.bindInt(1, playlistId);
+        if (id) q.bindText(2, *id);
+        return q.step() ? q.intCol(0) : 0;
+    };
+    if (channelId.empty()) return maxStop("SELECT MAX(stop_utc) FROM epg_programmes WHERE playlist_id=?", nullptr);
+    if (const long long exact =
+            maxStop("SELECT MAX(stop_utc) FROM epg_programmes WHERE playlist_id=? AND channel_id=?", &channelId))
+        return exact;
+    // As the TV Guide and the guide search match a channel to its listings: "CNN.us@SD" is "cnn.us"'s.
+    const std::wstring norm = normaliseTvgId(channelId);
+    if (norm.empty()) return 0;
+    return maxStop("SELECT MAX(stop_utc) FROM epg_programmes WHERE playlist_id=? AND "
+                   "lower(substr(channel_id,1,instr(channel_id||'@','@')-1))=?",
+                   &norm);
+}
+
+bool Database::guideHasProgrammesAfter(long long playlistId, long long utc) {
+    if (!db_) return false;
+    Stmt q(db_, "SELECT EXISTS(SELECT 1 FROM epg_programmes WHERE playlist_id=? AND stop_utc>?)");
+    if (!q) return false;
+    q.bindInt(1, playlistId);
+    q.bindInt(2, utc);
+    return q.step() && q.intCol(0) != 0;
 }
 
 std::vector<Programme> Database::programmesInWindow(long long playlistId, long long windowStartUtc,

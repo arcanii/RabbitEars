@@ -7,9 +7,13 @@
 //   RabbitEarsCli --xtream [url] [--raw]  probe a real Xtream provider's player_api.php
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <iterator>
 #include <map>
 #include <optional>
@@ -19,6 +23,8 @@
 #include <vector>
 
 #include <windows.h>
+#include <aclapi.h>  // selftest only: GetSecurityInfo — the agent-control pipe's DACL
+#include <sddl.h>
 
 #include <sqlite3.h>  // selftest only: hand-builds a pre-EPG (v2) DB to test the upgrade
 
@@ -37,7 +43,12 @@
 #include "core/RecordingScheduler.h"
 #include "core/XmltvParser.h"
 #include "db/Database.h"
+#include "mcp/AppControl.h"
+#include "mcp/JsonWriter.h"
+#include "mcp/McpServer.h"
+#include "mcp/McpTools.h"
 #include "platform/Encoding.h"
+#include "platform/McpPipe.h"  // Win32/platform — agent control's named pipe
 #include "platform/TimeZone.h"
 #include "platform/UrlRedact.h"
 #include "ui/CatchupSync.h"  // common/ui — the provider sync's catch-up decisions (shared with mac)
@@ -54,6 +65,7 @@
 #include "ui/Skin.h"
 #include "ui/VideoGrid.h"
 #include "ui/VlcLogFilter.h"  // Win32/ui — which libVLC log lines go to Debug (header-only)
+#include "ui/PlaylistName.h"  // Win32/ui — a playlist's name from its URL or file (header-only)
 
 #include "XtreamRecon.h"
 // A Win32/ GUI header: only its header-inline bufferGrid() and bufferLedPitch() are used — the rest of the
@@ -61,6 +73,11 @@
 #include "../ui/BufferMeter.h"
 
 using namespace rabbitears;
+
+// Core code logs through diag::write; the CLI has no log file (the agent tools log each call).
+namespace rabbitears::diag {
+void write(const wchar_t*, const std::wstring&) {}
+}  // namespace rabbitears::diag
 
 namespace {
 
@@ -4509,6 +4526,888 @@ int selftest() {
         expect(got6, "episode_key present + round-trips after a v5->v6 upgrade");
     }
 
+    // ---- Agent control (MCP): common/mcp + the Windows named pipe (twin of mac's selftest block) ----
+    out("== Agent control (MCP) ==\n");
+    {
+        using namespace rabbitears::mcp;
+
+        // JsonWriter — the half core/Json.h leaves out.
+        {
+            JsonWriter w;
+            w.beginObject().key("a").value(1).key("s").value("q\"\\\n\x01\xC3\xA9")
+                .key("arr").beginArray().value(true).null().beginObject().endObject().endArray().endObject();
+            expect(w.str() == "{\"a\":1,\"s\":\"q\\\"\\\\\\n\\u0001\xC3\xA9\",\"arr\":[true,null,{}]}",
+                   "JsonWriter: commas, nesting, and control characters escaped (UTF-8 passes through)");
+            JsonValue v;
+            expect(parseJson(w.str(), v) && v["s"].asString() == "q\"\\\n\x01\xC3\xA9",
+                   "JsonWriter: its output parses back to the same string");
+            JsonValue big;
+            parseJson(R"({"id":12345678901234567890,"x":[1.50,"y",false]})", big);
+            JsonWriter w2;
+            w2.value(big);
+            expect(w2.str() == R"({"id":12345678901234567890,"x":[1.50,"y",false]})",
+                   "JsonWriter: a parsed value re-serializes byte-identical (a number keeps its token)");
+        }
+
+        // Time — the tools speak ISO 8601 in the user's local zone. The MSVC CRT reads POSIX-style TZ
+        // only ("EST5EDT", US rules), not IANA names; the expected strings are mac's.
+        {
+            char* oldTz = nullptr;
+            size_t oldLen = 0;
+            _dupenv_s(&oldTz, &oldLen, "TZ");
+            _putenv_s("TZ", "EST5EDT");
+            _tzset();
+            const long long E = 1797192000;  // 2026-12-13T20:00:00Z
+            long long t = 0;
+            expect(parseTime("2026-12-13T20:00:00Z", &t) && t == E, "parseTime: Z");
+            expect(parseTime("2026-12-13T15:00-05:00", &t) && t == E, "parseTime: an offset, no seconds");
+            expect(parseTime(" 2026-12-13T15:00:00.250-0500 ", &t) && t == E,
+                   "parseTime: fractional seconds and a colon-less offset, surrounding space trimmed");
+            expect(parseTime("2026-12-13 15:00", &t) && t == E, "parseTime: no offset = the user's local time");
+            expect(parseTime("1797192000", &t) && t == E, "parseTime: bare unix seconds");
+            expect(!parseTime("2026-13-01T00:00Z", &t) && !parseTime("2026-12-13", &t) &&
+                       !parseTime("2026-12-13T25:00", &t) && !parseTime("tonight", &t) &&
+                       !parseTime("2026-12-13T15:00+05:00x", &t) && !parseTime("", &t),
+                   "parseTime: a bad month/hour, a date alone, words, trailing junk and empty all refused");
+            expect(formatLocalTime(E) == "2026-12-13T15:00:00-05:00", "formatLocalTime: winter, -05:00");
+            expect(formatLocalTime(1783182600) == "2026-07-04T12:30:00-04:00", "formatLocalTime: summer, -04:00");
+            expect(parseTime(formatLocalTime(1783182600), &t) && t == 1783182600, "formatLocalTime round-trips");
+            _putenv_s("TZ", oldTz ? oldTz : "");  // "" removes it
+            free(oldTz);
+            _tzset();
+        }
+
+        // The protocol layer, with a stub executor.
+        {
+            int calls = 0;
+            Server s(toolSpecs(),
+                     [&](const std::string& n, const JsonValue&) { ++calls; return toolResult("{\"tool\":\"" + n + "\"}"); },
+                     serverInfo("9.9"));
+            JsonValue r;
+            parseJson(s.handle(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}})"), r);
+            expect(r["jsonrpc"].asString() == "2.0" && r["id"].asInt() == 1 &&
+                       r["result"]["protocolVersion"].asString() == "2025-06-18" &&
+                       r["result"]["capabilities"]["tools"].isObject() &&
+                       r["result"]["serverInfo"]["version"].asString() == "9.9" &&
+                       !r["result"]["instructions"].asString().empty(),
+                   "initialize: a supported revision is echoed; tools advertised; instructions given");
+            parseJson(s.handle(R"({"jsonrpc":"2.0","id":"a-1","method":"initialize","params":{"protocolVersion":"1999-01-01"}})"), r);
+            expect(r["id"].isString() && r["id"].asString() == "a-1" &&
+                       r["result"]["protocolVersion"].asString() == supportedProtocolVersions().front(),
+                   "initialize: an unknown revision gets our newest; a string id echoes as a string");
+            expect(s.handle(R"({"jsonrpc":"2.0","method":"notifications/initialized"})").empty() &&
+                       s.handle(R"({"jsonrpc":"2.0","id":9,"result":{}})").empty(),
+                   "no reply to a notification, or to a response");
+            parseJson(s.handle(R"({"jsonrpc":"2.0","id":2,"method":"ping"})"), r);
+            expect(r["result"].isObject() && r["result"].size() == 0, "ping -> {}");
+            parseJson(s.handle(R"({"jsonrpc":"2.0","id":3,"method":"tools/list"})"), r);
+            const JsonValue& tl = r["result"]["tools"];
+            bool listOk = tl.size() == toolSpecs().size() && tl.size() >= 15;
+            for (const JsonValue& t : tl.elements())
+                listOk = listOk && !t["name"].asString().empty() && !t["description"].asString().empty() &&
+                         t["inputSchema"]["type"].asString() == "object" && t["annotations"]["readOnlyHint"].isBool();
+            bool schemasParse = true;
+            for (const ToolSpec& t : toolSpecs()) {
+                JsonValue sv;
+                schemasParse = schemasParse && t.inputSchema && parseJson(t.inputSchema, sv) && sv.isObject();
+            }
+            expect(listOk && schemasParse, "tools/list: every tool, each with an object inputSchema that parses");
+            parseJson(s.handle(R"({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_status","arguments":{}}})"), r);
+            expect(calls == 1 && r["result"]["content"][0]["type"].asString() == "text" &&
+                       r["result"]["content"][0]["text"].asString() == R"({"tool":"get_status"})" &&
+                       r["result"]["isError"].isBool() && !r["result"]["isError"].asBool(),
+                   "tools/call: reaches the executor; the result comes back wrapped");
+            parseJson(s.handle(R"({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"delete_everything"}})"), r);
+            expect(r["error"]["code"].asInt() == -32602 && calls == 1,
+                   "tools/call: an unknown tool is Invalid params, and never reaches the executor");
+            parseJson(s.handle(R"({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_status","arguments":[1]}})"), r);
+            expect(r["error"]["code"].asInt() == -32602 && calls == 1, "tools/call: non-object arguments refused");
+            parseJson(s.handle(R"({"jsonrpc":"2.0","id":7,"method":"resources/list"})"), r);
+            expect(r["error"]["code"].asInt() == -32601 && r["id"].asInt() == 7, "an unadvertised method: Method not found");
+            parseJson(s.handle("{not json"), r);
+            expect(r["error"]["code"].asInt() == -32700 && r["id"].isNull(), "garbage: Parse error, null id");
+            parseJson(s.handle("[]"), r);
+            expect(r["error"]["code"].asInt() == -32600, "a batch: Invalid Request");
+            // Windows' own wording in the shared tool table (the relay serves these without the app).
+            std::string sched, rec;
+            for (const ToolSpec& t : toolSpecs()) {
+                if (std::string(t.name) == "schedule_recording") sched = t.description;
+                if (std::string(t.name) == "set_recording") rec = t.description;
+            }
+            expect(sched.find("Wake this PC to record") != std::string::npos &&
+                       rec.find("Videos\\RabbitEars") != std::string::npos && rec.find("~/Movies") == std::string::npos &&
+                       serverInfo("t").instructions.find("Wake this PC to record") != std::string::npos,
+                   "toolSpecs / serverInfo (Windows): scheduling says Windows can wake the PC; recordings go to Videos\\RabbitEars");
+        }
+
+        // The tools, against a real database and a fake app.
+        {
+            struct FakeApp : AppControl {
+                Database* db = nullptr;
+                long long fixedNow = 0;
+                AppStatus st;
+                std::vector<std::string> log;
+                int favChanged = 0, schedChanged = 0, rulesExpanded = 0;
+                bool wake = false;          // canWakeToRecord (Windows' wake-to-record on)
+                std::string layoutRefusal;  // what layoutBlocked says ("" = go ahead)
+                FakeApp() { setLayout(ViewLayout::Single); st.volume = 50; }
+                Database* database() override { return db; }
+                long long now() override { return fixedNow; }
+                AppStatus status() override { return st; }
+                std::string playChannel(const Channel& c, int pane) override {
+                    log.push_back("play " + std::to_string(c.id) + " @" + std::to_string(pane));
+                    st.panes[(size_t)pane].channelId = c.id;
+                    st.panes[(size_t)pane].title = c.name;
+                    st.panes[(size_t)pane].state = PaneState::Opening;
+                    return {};
+                }
+                std::string stopPane(int pane) override {
+                    log.push_back("stop @" + std::to_string(pane));
+                    st.panes[(size_t)pane].channelId = 0;
+                    st.panes[(size_t)pane].state = PaneState::Idle;
+                    return {};
+                }
+                void setVolume(int v) override { st.volume = v; }
+                void setMuted(bool m) override { st.muted = m; }
+                std::string layoutBlocked(ViewLayout) override { return layoutRefusal; }
+                void setLayout(ViewLayout l) override {
+                    st.layout = l;
+                    const size_t n = l == ViewLayout::Split ? 4 : l == ViewLayout::Pip ? 2 : 1;
+                    st.panes.resize(n);
+                    for (size_t i = 0; i < n; ++i) { st.panes[i].index = (int)i; st.panes[i].active = i == 0; }
+                }
+                void setFullscreen(bool on) override { st.fullscreen = on; }
+                std::string setRecording(int pane, bool on) override {
+                    PaneInfo& p = st.panes[(size_t)pane];
+                    if (on && !p.channelId) return "Nothing is playing in that pane.";
+                    p.recording = on;
+                    p.recordingFile = on ? L"C:\\Users\\x\\Videos\\RabbitEars\\BBC.mp4" : L"";
+                    return {};
+                }
+                std::wstring recordingFormat() override { return L"mp4"; }
+                bool canWakeToRecord() override { return wake; }
+                void favouritesChanged() override { ++favChanged; }
+                void schedulesChanged() override { ++schedChanged; }
+                int rulesChanged() override { ++rulesExpanded; return 3; }
+            };
+
+            const std::filesystem::path mdir = std::filesystem::temp_directory_path() / "rabbitears_selftest_mcp";
+            std::error_code mec;
+            std::filesystem::remove_all(mdir, mec);
+            std::filesystem::create_directories(mdir, mec);
+            Database mdb;
+            expect(mdb.open((mdir / "mcp.db").wstring()), "mcp: a fresh DB opens");
+            const long long now = 1'800'000'000;
+            // 🔒 Credential-shaped URLs everywhere a URL lives: none of these strings may reach a tool's output.
+            const long long mpid = mdb.addPlaylist(L"Mcp", L"http://prov.example/get.php?username=USERX&password=SECRETPW",
+                                                  true, 1000, L"http://prov.example/xmltv.php?username=USERX&password=SECRETPW");
+            auto pc = [](const wchar_t* name, const wchar_t* group, const wchar_t* tvg, int chno, const wchar_t* url) {
+                ParsedChannel c;
+                c.name = name;
+                c.groupTitle = group;
+                c.tvgId = tvg;
+                c.chno = chno;
+                c.streamUrl = url;
+                c.logoUrl = L"http://prov.example/USERX/SECRETPW/logo.png";
+                c.userAgent = L"UA-SECRETPW";
+                return c;
+            };
+            mdb.bulkInsertChannels(mpid, {pc(L"BBC One HD", L"UK;News", L"bbc1.uk", 101, L"http://prov.example/live/USERX/SECRETPW/101.ts"),
+                                         pc(L"CNN", L"News", L"cnn.us", -1, L"http://prov.example/live/USERX/SECRETPW/102.ts"),
+                                         pc(L"Cartoon Net", L"Kids", L"", -1, L"http://prov.example/live/USERX/SECRETPW/103.ts")},
+                                   1000);
+            auto prog = [](const wchar_t* ch, long long s, long long e, const wchar_t* title) {
+                Programme p;
+                p.channelId = ch;
+                p.startUtc = s;
+                p.stopUtc = e;
+                p.title = title;
+                p.descr = L"About " + std::wstring(title);
+                return p;
+            };
+            mdb.bulkInsertProgrammes(mpid, {prog(L"bbc1.uk", now - 600, now + 1200, L"The News at Six"),
+                                           prog(L"bbc1.uk", now + 1200, now + 3000, L"EastEnders"),
+                                           prog(L"bbc1.uk", now + 4000, now + 9000, L"Film Night"),
+                                           prog(L"cnn.us", now - 60, now + 3540, L"Newsroom")},
+                                     now);
+            mdb.rebuildProgrammeIndex();
+            const auto all = mdb.channelsByPlaylist(mpid);
+            const long long bbc = findId(all, L"BBC One HD"), cnn = findId(all, L"CNN"), kids = findId(all, L"Cartoon Net");
+
+            FakeApp app;
+            app.db = &mdb;
+            app.fixedNow = now;
+            std::string allOutput;
+            struct Res { bool err = true; JsonValue body; std::string text; };
+            auto call = [&](const char* name, const std::string& argsJson) {
+                JsonValue args;
+                parseJson(argsJson, args);
+                const std::string raw = callTool(app, name, args);
+                allOutput += raw;
+                Res res;
+                JsonValue r;
+                if (!parseJson(raw, r)) return res;
+                res.err = r["isError"].asBool();
+                res.text = r["content"][0]["text"].asString();
+                if (!res.err) parseJson(res.text, res.body);
+                return res;
+            };
+
+            Res r = call("search_channels", R"({"query":"bbc"})");
+            expect(!r.err && r.body["channels"].size() == 1 && r.body["channels"][0]["id"].asInt64() == bbc &&
+                       r.body["channels"][0]["number"].asInt() == 101 && r.body["channels"][0]["has_guide"].asBool() &&
+                       !r.body["truncated"].asBool(),
+                   "search_channels: by name — id, number, has_guide");
+            r = call("search_channels", R"({"query":"n","group":"news","limit":1})");
+            expect(!r.err && r.body["channels"].size() == 1 && r.body["truncated"].asBool(),
+                   "search_channels: text + group (one of a ';' list, any case), capped with truncated set");
+            r = call("search_channels", R"({"query":"bbc","group":"UK;News"})");
+            expect(!r.err && r.body["channels"].size() == 1,
+                   "search_channels: text + a whole multi-group title, as list_groups spells it");
+            r = call("search_channels", "{}");
+            expect(r.err && !r.text.empty(), "search_channels: nothing to search by is an error the agent can read");
+
+            r = call("play_channel", "{\"channel_id\":" + std::to_string(bbc) + "}");
+            expect(!r.err && app.log.size() == 1 && app.log[0] == "play " + std::to_string(bbc) + " @0",
+                   "play_channel: by id, into the active pane");
+            r = call("play_channel", R"({"number":101,"pane":3})");
+            expect(r.err && app.log.size() == 1, "play_channel: a pane the layout lacks is refused, nothing played");
+            r = call("play_channel", R"({"channel_id":987654})");
+            expect(r.err && app.log.size() == 1, "play_channel: an unknown channel is refused");
+
+            r = call("get_status", "{}");
+            expect(!r.err && r.body["layout"].asString() == "single" && r.body["panes"].size() == 1 &&
+                       r.body["panes"][0]["state"].asString() == "opening" &&
+                       r.body["panes"][0]["channel"]["id"].asInt64() == bbc &&
+                       r.body["panes"][0]["on_now"]["title"].asString() == "The News at Six",
+                   "get_status: the pane's channel, state and the programme on now");
+
+            r = call("whats_on", "{\"channel_id\":" + std::to_string(bbc) + ",\"hours\":1}");
+            expect(!r.err && r.body["programmes"].size() == 2 && r.body["programmes"][0]["on_now"].asBool() &&
+                       r.body["programmes"][1]["title"].asString() == "EastEnders",
+                   "whats_on: now and next within the window (Film Night starts after it)");
+            r = call("whats_on", "{\"channel_id\":" + std::to_string(kids) + "}");
+            expect(!r.err && r.body["programmes"].size() == 0 && !r.body["note"].asString().empty(),
+                   "whats_on: a channel with no guide id says so");
+
+            r = call("search_guide", R"({"query":"eastend"})");
+            expect(!r.err && r.body["programmes"].size() == 1 &&
+                       r.body["programmes"][0]["channel"]["id"].asInt64() == bbc,
+                   "search_guide: finds the programme and resolves the channel it airs on");
+
+            // A guide that has run out reads as "nothing on" unless the result says so (asked only when empty).
+            r = call("whats_on", "{\"channel_id\":" + std::to_string(bbc) + "}");
+            expect(!r.err && r.body["programmes"].size() > 0 && !r.body.has("note"),
+                   "whats_on: a current schedule carries no note");
+            r = call("search_guide", R"({"query":"no such show"})");
+            expect(!r.err && r.body["programmes"].size() == 0 && !r.body.has("note"),
+                   "search_guide: nothing found in a current guide carries no note");
+            // A channel whose tvg-id names its feed ("CNN.us@SD") has cnn.us's listings — as the TV Guide and
+            // search_guide match ids. whats_on's own query is exact (BACKLOG), but its note must not then claim
+            // "no listings for this channel" while the guide holds them.
+            mdb.bulkInsertChannels(mpid, {pc(L"Feed Test", L"Feeds", L"CNN.us@SD", -1, L"http://prov.example/live/USERX/SECRETPW/104.ts")},
+                                   1000);
+            const long long feed = findId(mdb.channelsByPlaylist(mpid), L"Feed Test");
+            r = call("whats_on", "{\"channel_id\":" + std::to_string(feed) + "}");
+            expect(!r.err && !r.body.has("note"),
+                   "whats_on: a feed-suffixed, differently-cased tvg-id is matched as the TV Guide matches it — no "
+                   "\"no listings\" note while its listings run");
+            app.fixedNow = now + 3600;  // CNN's listings ended at now+3540, BBC's run to now+9000
+            r = call("whats_on", "{\"channel_id\":" + std::to_string(cnn) + "}");
+            expect(!r.err && r.body["programmes"].size() == 0 &&
+                       r.body["note"].asString().find("this channel ran out at " + formatLocalTime(now + 3540)) !=
+                           std::string::npos,
+                   "whats_on: a channel whose own listings ended says when, the guide still current");
+            r = call("whats_on", "{\"channel_id\":" + std::to_string(feed) + "}");
+            expect(!r.err && r.body["note"].asString().find("this channel ran out") != std::string::npos,
+                   "whats_on: ... and so does the feed-suffixed channel, whose listings are cnn.us's");
+            app.fixedNow = now + 20000;  // past everything the guide holds
+            r = call("whats_on", "{\"channel_id\":" + std::to_string(bbc) + "}");
+            expect(!r.err && r.body["programmes"].size() == 0 &&
+                       r.body["note"].asString().find("guide data ran out at " + formatLocalTime(now + 9000)) !=
+                           std::string::npos &&
+                       r.body["note"].asString().find("Refresh Guide") != std::string::npos,
+                   "whats_on: a lapsed guide says when it ran out and how the user refreshes it");
+            r = call("search_guide", R"({"query":"eastend"})");
+            expect(!r.err && r.body["programmes"].size() == 0 &&
+                       r.body["note"].asString().find("guide data ran out") != std::string::npos,
+                   "search_guide: a lapsed guide says so instead of an unexplained empty result");
+            app.fixedNow = now;
+            // A playlist with no guide at all: whats_on points at Set Guide URL (a refresh has nothing to fetch).
+            {
+                const long long bare = mdb.addPlaylist(L"Bare", L"http://bare.example/list.m3u", true, 1000);
+                mdb.bulkInsertChannels(bare, {pc(L"Bare One", L"Bare", L"bare1.uk", -1, L"http://bare.example/1.ts")}, 1000);
+                const long long bare1 = findId(mdb.channelsByPlaylist(bare), L"Bare One");
+                r = call("whats_on", "{\"channel_id\":" + std::to_string(bare1) + "}");
+                expect(!r.err && r.body["note"].asString().find("No TV guide data is loaded") != std::string::npos &&
+                           r.body["note"].asString().find("Set Guide URL") != std::string::npos,
+                       "whats_on: a playlist with no guide says none is loaded, and how the user adds one");
+                mdb.deletePlaylist(bare);
+            }
+
+            r = call("set_favourite", "{\"channel_id\":" + std::to_string(cnn) + ",\"favourite\":true}");
+            expect(!r.err && r.body["channel"]["favourite"].asBool() && app.favChanged == 1,
+                   "set_favourite: stars the channel and tells the app");
+            r = call("search_channels", R"({"favourites_only":true})");
+            expect(!r.err && r.body["channels"].size() == 1 && r.body["channels"][0]["id"].asInt64() == cnn,
+                   "search_channels: favourites_only");
+
+            r = call("set_audio", R"({"volume":150})");
+            expect(!r.err && app.st.volume == 100, "set_audio: volume clamped to 100");
+            r = call("set_audio", R"({"muted":true})");
+            expect(!r.err && r.body["muted"].asBool(), "set_audio: mute");
+            r = call("set_view", R"({"layout":"split","fullscreen":true})");
+            expect(!r.err && r.body["panes"].asInt() == 4 && app.st.fullscreen, "set_view: split + full screen");
+            r = call("set_view", R"({"layout":"tiles"})");
+            expect(r.err, "set_view: an unknown layout is refused");
+            r = call("play_channel", "{\"channel_id\":" + std::to_string(cnn) + ",\"pane\":3}");
+            expect(!r.err && app.log.back() == "play " + std::to_string(cnn) + " @3", "play_channel: into pane 3 of the split");
+
+            r = call("set_recording", R"({"recording":true,"pane":2})");
+            expect(r.err && r.text == "Nothing is playing in that pane.", "set_recording: the app's refusal reaches the agent");
+            r = call("set_recording", R"({"recording":true})");
+            expect(!r.err && r.body["recording"].asBool() && !r.body["file"].asString().empty(),
+                   "set_recording: starts on the active pane and reports the file");
+
+            const std::string at20 = formatLocalTime(now + 1200), at50 = formatLocalTime(now + 3000);
+            r = call("schedule_recording", "{\"channel_id\":" + std::to_string(bbc) + ",\"start\":\"" + at20 +
+                                               "\",\"end\":\"" + at50 + "\",\"title\":\"EastEnders\"}");
+            const auto scheds = mdb.listSchedules();
+            expect(!r.err && r.body["scheduled"]["id"].asInt64() > 0 && app.schedChanged == 1 && scheds.size() == 1 &&
+                       scheds[0].streamUrl == L"http://prov.example/live/USERX/SECRETPW/101.ts" &&
+                       scheds[0].mux == L"mp4" && scheds[0].startUtc == now + 1200 && r.body["warning"].isNull(),
+                   "schedule_recording: queued with the captured stream and the user's format; scheduler poked");
+            r = call("schedule_recording", "{\"channel_id\":" + std::to_string(cnn) + ",\"start\":\"" + at20 +
+                                               "\",\"end\":\"" + at50 + "\"}");
+            expect(!r.err && !r.body["warning"].asString().empty(), "schedule_recording: an overlap is warned about");
+            r = call("schedule_recording", "{\"channel_id\":" + std::to_string(bbc) + ",\"start\":\"" + at50 +
+                                               "\",\"end\":\"" + at20 + "\"}");
+            expect(r.err, "schedule_recording: end before start refused");
+            r = call("schedule_recording", "{\"channel_id\":" + std::to_string(bbc) +
+                                               ",\"start\":\"2020-01-01T10:00Z\",\"end\":\"2020-01-01T11:00Z\"}");
+            expect(r.err && mdb.listSchedules().size() == 2, "schedule_recording: the past refused, nothing written");
+
+            r = call("add_series_rule", "{\"channel_id\":" + std::to_string(kids) + ",\"title\":\"Toons\"}");
+            expect(r.err, "add_series_rule: a channel without guide data is refused");
+            r = call("add_series_rule", "{\"channel_id\":" + std::to_string(bbc) + ",\"title\":\"EastEnders\"}");
+            expect(!r.err && r.body["recordings_queued"].asInt() == 3 && app.rulesExpanded == 1 && mdb.listRules().size() == 1,
+                   "add_series_rule: saved, expanded at once, count reported");
+
+            r = call("list_recordings", "{}");
+            expect(!r.err && r.body["recordings"].size() == 2 && r.body["series_rules"].size() == 1,
+                   "list_recordings: the queue and the rules");
+            r = call("list_playlists", "{}");
+            expect(!r.err && r.body["playlists"].size() == 1 && r.body["playlists"][0]["has_guide"].asBool(),
+                   "list_playlists");
+            // 🔒 A playlist Windows named after its URL before 0.2.22 ("get.php?username=…&password=…") is listed
+            // without the query; a login left in any name is masked; a name the user gave keeps its "?".
+            {
+                const long long leaky = mdb.addPlaylist(
+                    L"get.php?username=USERX1&password=SECRETPW1&type=m3u_plus",
+                    L"http://prov1.example:8080/get.php?username=USERX1&password=SECRETPW1&type=m3u_plus", true, 1000);
+                const long long named = mdb.addPlaylist(
+                    L"Kids? USERX1", L"http://kids.example/list.m3u?username=USERX1&password=SECRETPW1", true, 1000);
+                const long long plain = mdb.addPlaylist(L"What's on?", L"http://other.example/tv.m3u", true, 1000);
+                // A login as the URL's last segment; a short user:pass@ copied into the name; a guide link's login.
+                const long long pathy = mdb.addPlaylist(L"PASSWD9", L"http://pathhost.example/playlist/USERX3/PASSWD9", true, 1000);
+                const long long shorty = mdb.addPlaylist(L"ab:cd@shorthost.example", L"http://ab:cd@shorthost.example/", true, 1000);
+                const long long guidey = mdb.addPlaylist(L"Guide USERX4", L"http://g.example/list.m3u", true, 1000,
+                                                         L"http://g.example/xmltv.php?username=USERX4&password=PASSWD4");
+                const long long endpoint = mdb.addPlaylist(L"m3u_plus", L"http://e.example/get/USERX5/PASSWD5/m3u_plus", true, 1000);
+                r = call("list_playlists", "{}");
+                std::map<long long, std::string> got;
+                for (size_t i = 0; !r.err && i < r.body["playlists"].size(); ++i)
+                    got[r.body["playlists"][i]["id"].asInt64()] = r.body["playlists"][i]["name"].asString();
+                bool clean = !r.err;
+                for (const char* secret : {"USERX1", "SECRETPW1", "USERX3", "PASSWD9", "ab:cd", "USERX4", "PASSWD4", "USERX5", "PASSWD5"})
+                    clean = clean && r.text.find(secret) == std::string::npos;
+                expect(clean && got[leaky] == "prov1.example:8080" && got[named] == "Kids? ***" &&
+                           got[plain] == "What's on?" && got[pathy] == "pathhost.example" &&
+                           got[shorty] == "shorthost.example" && got[guidey] == "Guide ***" && got[endpoint] == "m3u_plus",
+                       "list_playlists: a name holding the URL's query, a script or a bare path segment becomes the host; "
+                       "a user:pass@ is removed and a login in any name masked; a user's name is kept (got \"" +
+                           got[leaky] + "\", \"" + got[named] + "\", \"" + got[plain] + "\", \"" + got[pathy] + "\", \"" +
+                           got[shorty] + "\", \"" + got[guidey] + "\", \"" + got[endpoint] + "\")");
+                for (const long long id : {leaky, named, plain, pathy, shorty, guidey, endpoint}) mdb.deletePlaylist(id);
+            }
+            {
+                using rabbitears::playlistNameFromSource;
+                const bool names =
+                    playlistNameFromSource(L"http://h.example:8080/get.php?username=USERX2&password=SECRETPW2&type=m3u_plus", true) == L"h.example:8080" &&
+                    playlistNameFromSource(L"http://h.example/Panel/GET.PHP", true) == L"h.example" &&
+                    playlistNameFromSource(L"http://USERX2:SECRETPW2@h.example:8080/?type=m3u", true) == L"h.example:8080" &&
+                    playlistNameFromSource(L"http://USERX2:SECRETPW2@h.example", true) == L"h.example" &&
+                    playlistNameFromSource(L"http://h.example/lists/tv.m3u#top", true) == L"tv.m3u" &&
+                    playlistNameFromSource(L"http://h.example/lists/", true) == L"h.example" &&
+                    playlistNameFromSource(L"http://", true) == L"Playlist" &&
+                    playlistNameFromSource(L"C:\\Users\\x\\My TV.m3u", false) == L"My TV.m3u" &&
+                    playlistNameFromSource(L"D:/tv/a?b.m3u", false) == L"a?b.m3u";
+                expect(names, "playlist names from a URL: the path's last segment, never the query or a user:password@ "
+                              "(the host when there is no segment, or it is a .php script); from a file: its name");
+            }
+            r = call("list_groups", R"({"query":"kid"})");
+            expect(!r.err && r.body["groups"].size() == 1 && r.body["groups"][0].asString() == "Kids", "list_groups: filtered");
+            r = call("stop_playback", R"({"pane":3})");
+            expect(!r.err && app.log.back() == "stop @3", "stop_playback: the given pane");
+            r = call("no_such_tool", "{}");
+            expect(r.err, "callTool: an unknown name is a tool error");
+
+            // Windows' two AppControl hooks: the note when the app can wake to record, and a refused layout.
+            const std::string closedNote = "only while RabbitEars is open and the computer is awake";
+            r = call("schedule_recording", "{\"channel_id\":" + std::to_string(bbc) + ",\"start\":\"" +
+                                               formatLocalTime(now + 4000) + "\",\"end\":\"" + formatLocalTime(now + 9000) +
+                                               "\"}");
+            const bool closedSays = !r.err && r.body["note"].asString().find(closedNote) != std::string::npos;
+            app.wake = true;
+            r = call("schedule_recording", "{\"channel_id\":" + std::to_string(cnn) + ",\"start\":\"" +
+                                               formatLocalTime(now + 9000) + "\",\"end\":\"" + formatLocalTime(now + 9600) +
+                                               "\"}");
+            const std::string wakeNote = r.err ? std::string() : r.body["note"].asString();
+            r = call("add_series_rule", "{\"channel_id\":" + std::to_string(bbc) + ",\"title\":\"Film Night\"}");
+            const std::string ruleNote = r.err ? std::string() : r.body["note"].asString();
+            expect(closedSays && wakeNote.find("Windows wakes the PC") != std::string::npos &&
+                       wakeNote.find(closedNote) == std::string::npos &&
+                       ruleNote.find("Windows wakes the PC") != std::string::npos &&
+                       ruleNote.find("New airings are queued") != std::string::npos,
+                   "schedule_recording / add_series_rule: the note says Windows wakes the PC when the app can "
+                   "(canWakeToRecord), and 'only while open and awake' when it can't");
+            app.wake = false;
+            app.layoutRefusal = "Switching the layout would stop a recording.";
+            r = call("set_view", R"({"layout":"single","fullscreen":false})");
+            const bool refused = r.err && r.text == app.layoutRefusal;
+            const bool unchanged = app.st.layout == ViewLayout::Split && app.st.fullscreen;
+            app.layoutRefusal.clear();
+            expect(refused && unchanged,
+                   "set_view: a layout the app refuses (layoutBlocked) is an error, and nothing - not even full "
+                   "screen - changes");
+
+            // 🔒 The point of writeChannel's allow-list: 25-odd tool results, and no URL or login in any.
+            expect(allOutput.find("SECRETPW") == std::string::npos && allOutput.find("USERX") == std::string::npos &&
+                       allOutput.find("prov.example") == std::string::npos && allOutput.find("http") == std::string::npos,
+                   "🔒 no tool output carries a stream, playlist, logo or guide URL, or the login inside one");
+
+            app.db = nullptr;
+            r = call("search_channels", R"({"query":"bbc"})");
+            expect(r.err && r.text.find("database") != std::string::npos, "no database: a readable tool error, not a crash");
+            mdb.close();
+            std::filesystem::remove_all(mdir, mec);
+        }
+
+        // The app's named pipe (Win32/platform/McpPipe), over a real pipe: framing, order, who may connect,
+        // refusing to share a live name, and cleanup. (Replaces mac's McpListener block.)
+        {
+            using namespace rabbitears::mcppipe;
+            const std::wstring sid = currentUserSid();
+            expect(!sid.empty() && sid.rfind(L"S-1-", 0) == 0, "McpPipe: the current user's SID reads as S-1-…");
+            const std::wstring n1 = pipeNameFor(L"C:\\Users\\Someone\\AppData\\Local\\RabbitEars\\");
+            expect(n1 == pipeNameFor(L"c:/users/someone/appdata/local/rabbitears") &&
+                       n1 != pipeNameFor(L"C:\\Users\\Someone\\AppData\\Local\\RabbitEarsDev") &&
+                       n1.rfind(L"\\\\.\\pipe\\RabbitEars-mcp-" + sid + L"-", 0) == 0 &&
+                       n1.size() == std::wstring(L"\\\\.\\pipe\\RabbitEars-mcp-").size() + sid.size() + 9,
+                   "McpPipe: the name is per user and per data folder (case, slashes and a trailing slash ignored)");
+            expect(processIsCurrentUser(GetCurrentProcessId()) && !processIsCurrentUser(4),
+                   "McpPipe: this process is the current user's; System (pid 4) is refused (its token can't be read)");
+            // The comparison itself, against another account's SID (no other account's process is readable
+            // here, so this is the only way to see it say no for a real reason).
+            PSID system = nullptr, mine = nullptr;
+            const bool sids = ConvertStringSidToSidW(L"S-1-5-18", &system) && ConvertStringSidToSidW(sid.c_str(), &mine);
+            const bool sameUserCheck = sids && isCurrentUserSid(mine) && !isCurrentUserSid(system) && !isCurrentUserSid(nullptr);
+            if (system) LocalFree(system);
+            if (mine) LocalFree(mine);
+            expect(sameUserCheck, "McpPipe: the same-user check says yes to our SID, no to SYSTEM's (S-1-5-18) and to none");
+
+            // The integrity check against a real Low-integrity process: this process's own token lowered to Low,
+            // started suspended (cmd.exe never runs a line) and ended at once.
+            bool lowStarted = false, lowRefused = false;
+            DWORD lowErr = 0;
+            {
+                HANDLE tok = nullptr, low = nullptr;
+                PSID lowSid = nullptr;
+                if (OpenProcessToken(GetCurrentProcess(),
+                                     TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ASSIGN_PRIMARY, &tok) &&
+                    DuplicateTokenEx(tok, 0, nullptr, SecurityImpersonation, TokenPrimary, &low) &&
+                    ConvertStringSidToSidW(L"S-1-16-4096", &lowSid)) {
+                    TOKEN_MANDATORY_LABEL tml{};
+                    tml.Label.Attributes = SE_GROUP_INTEGRITY;
+                    tml.Label.Sid = lowSid;
+                    wchar_t cmdLine[] = L"cmd.exe /c exit";
+                    STARTUPINFOW si{};
+                    si.cb = sizeof si;
+                    PROCESS_INFORMATION pi{};
+                    if (SetTokenInformation(low, TokenIntegrityLevel, &tml, sizeof tml + GetLengthSid(lowSid)) &&
+                        CreateProcessAsUserW(low, nullptr, cmdLine, nullptr, nullptr, FALSE,
+                                             CREATE_SUSPENDED | CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+                        lowStarted = true;
+                        lowRefused = !processAtLeastOurIntegrity(pi.dwProcessId) &&
+                                     processIntegrityLevel(pi.dwProcessId) == SECURITY_MANDATORY_LOW_RID;
+                        TerminateProcess(pi.hProcess, 0);  // the test's own suspended child
+                        WaitForSingleObject(pi.hProcess, 5000);
+                        CloseHandle(pi.hThread);
+                        CloseHandle(pi.hProcess);
+                    } else {
+                        lowErr = GetLastError();
+                    }
+                } else {
+                    lowErr = GetLastError();
+                }
+                if (lowSid) LocalFree(lowSid);
+                if (low) CloseHandle(low);
+                if (tok) CloseHandle(tok);
+            }
+            const bool selfIntegrity = processAtLeastOurIntegrity(GetCurrentProcessId()) &&
+                                       processIntegrityLevel(GetCurrentProcessId()) >= SECURITY_MANDATORY_MEDIUM_RID;
+            expect(selfIntegrity && lowStarted && lowRefused,
+                   "McpPipe: the integrity check trusts this process and refuses a process it reads as Low (" +
+                       (lowStarted ? std::string("child started") : "no Low child: error " + std::to_string(lowErr)) + ")");
+
+            // A name of its own (never the running app's): this process's id as the "data folder".
+            const std::wstring pname = pipeNameFor(L"C:\\rabbitears-selftest-pipe\\" + std::to_wstring(GetCurrentProcessId()));
+            mcppipe::Server srv;
+            std::mutex nm;
+            std::condition_variable ncv;
+            int notified = 0;
+            int notifyCalls = 0;      // every call, failed ones included
+            bool failNotify = false;  // the next call reports failure (a refused PostMessage)
+            std::string serr;
+            const bool started = srv.start(pname, [&] {
+                std::lock_guard<std::mutex> lk(nm);
+                ++notifyCalls;
+                if (failNotify) {
+                    failNotify = false;
+                    return false;
+                }
+                ++notified;
+                ncv.notify_all();
+                return true;
+            }, &serr);
+            expect(started, "McpPipe: the server starts" + (serr.empty() ? std::string() : " (" + serr + ")"));
+            mcppipe::Server second;
+            std::string serr2;
+            const bool secondStarted = second.start(pname, nullptr, &serr2);
+            expect(started && !secondStarted && serr2.find("another process") != std::string::npos,
+                   "McpPipe: a second server will not share a live name (FILE_FLAG_FIRST_PIPE_INSTANCE)");
+
+            std::string why;
+            DWORD le = 0;
+            const HANDLE cl = mcppipe::connect(pname, 2000, &why, &le);
+            expect(cl != INVALID_HANDLE_VALUE, "McpPipe: a same-user client connects and accepts the server" +
+                                                   (why.empty() ? std::string() : " (" + why + ")"));
+            // The pipe's DACL: one ACE, granting the current user.
+            bool onlyUser = false;
+            PACL dacl = nullptr;
+            PSECURITY_DESCRIPTOR psd = nullptr;
+            if (cl != INVALID_HANDLE_VALUE &&
+                GetSecurityInfo(cl, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr,
+                                &psd) == ERROR_SUCCESS && dacl) {
+                ACL_SIZE_INFORMATION asi{};
+                void* ace = nullptr;
+                if (GetAclInformation(dacl, &asi, sizeof asi, AclSizeInformation) && asi.AceCount == 1 &&
+                    GetAce(dacl, 0, &ace) &&
+                    static_cast<ACE_HEADER*>(ace)->AceType == ACCESS_ALLOWED_ACE_TYPE) {
+                    LPWSTR s = nullptr;
+                    if (ConvertSidToStringSidW(&static_cast<ACCESS_ALLOWED_ACE*>(ace)->SidStart, &s)) {
+                        onlyUser = sid == s;
+                        LocalFree(s);
+                    }
+                }
+                LocalFree(psd);
+            }
+            expect(onlyUser, "McpPipe: the pipe's DACL grants the current user and nobody else");
+
+            auto pipeWrite = [](HANDLE h, const std::string& data) {
+                OVERLAPPED ov{};
+                ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+                DWORD n = 0;
+                bool ok = false;
+                // Wait only for a write that STARTED: one refused at once (the server has gone) never signals.
+                if (WriteFile(h, data.data(), (DWORD)data.size(), nullptr, &ov) || GetLastError() == ERROR_IO_PENDING) {
+                    if (WaitForSingleObject(ov.hEvent, 5000) == WAIT_OBJECT_0) {
+                        ok = GetOverlappedResult(h, &ov, &n, FALSE) && n == data.size();
+                    } else {
+                        CancelIoEx(h, &ov);
+                        GetOverlappedResult(h, &ov, &n, TRUE);
+                    }
+                }
+                CloseHandle(ov.hEvent);
+                return ok;
+            };
+            auto pipeRead = [](HANDLE h, std::string& to, DWORD waitMs) {  // what arrives within waitMs
+                char b[4096];
+                OVERLAPPED ov{};
+                ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+                DWORD n = 0;
+                bool ok = false;
+                if (ReadFile(h, b, sizeof b, nullptr, &ov) || GetLastError() == ERROR_IO_PENDING) {
+                    if (WaitForSingleObject(ov.hEvent, waitMs) == WAIT_OBJECT_0) {
+                        ok = GetOverlappedResult(h, &ov, &n, FALSE) != 0;
+                    } else {
+                        CancelIoEx(h, &ov);
+                        ok = GetOverlappedResult(h, &ov, &n, TRUE) != 0;  // it may have completed meanwhile
+                    }
+                }
+                CloseHandle(ov.hEvent);
+                if (ok) to.append(b, n);
+            };
+            mcp::Server ms(toolSpecs(), [](const std::string&, const JsonValue&) { return toolResult("{}"); },
+                           serverInfo("t"));
+            // Two requests in ONE write, a notification and a blank line between them — framing is by newline only.
+            const std::string req = R"({"jsonrpc":"2.0","id":1,"method":"ping"})" "\n"
+                                    R"({"jsonrpc":"2.0","method":"notifications/initialized"})" "\r\n"
+                                    "  \r\n"
+                                    R"({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_status"}})" "\n";
+            const bool sent = cl != INVALID_HANDLE_VALUE && pipeWrite(cl, req);
+            std::string got;
+            int drains = 0;
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (sent && std::count(got.begin(), got.end(), '\n') < 2 && std::chrono::steady_clock::now() < until) {
+                {
+                    std::unique_lock<std::mutex> lk(nm);
+                    ncv.wait_for(lk, std::chrono::milliseconds(50), [&] { return notified > 0; });
+                    notified = 0;
+                }
+                srv.drain([&](const std::string& line) {
+                    ++drains;
+                    return ms.handle(line);
+                });
+                pipeRead(cl, got, 50);
+            }
+            JsonValue l1, l2;
+            const size_t nl = got.find('\n');
+            const bool two = nl != std::string::npos && parseJson(got.substr(0, nl), l1) &&
+                             parseJson(got.substr(nl + 1, got.find('\n', nl + 1) - nl - 1), l2);
+            expect(sent && two && l1["id"].asInt() == 1 && l1["result"].isObject() && l2["id"].asInt() == 2 &&
+                       l2["result"]["content"].isArray() && drains == 3 &&
+                       std::count(got.begin(), got.end(), '\n') == 2,
+                   "McpPipe: two requests in one write -> two replies, in order; the notification is handled but "
+                   "gets none; the blank line is skipped (got " + std::to_string(drains) + " lines)");
+
+            // Replies that QUEUE still leave in request order. 20 tools/list replies are several times the pipe's
+            // 64 KiB buffer, and the client reads nothing until all 20 are handled: the writer stalls on the full
+            // buffer and the rest wait in the connection's queue, which a one-at-a-time exchange never exercises.
+            constexpr int kBurst = 20;
+            std::string burst;
+            for (int i = 1; i <= kBurst; ++i)
+                burst += R"({"jsonrpc":"2.0","id":)" + std::to_string(100 + i) + R"(,"method":"tools/list"})" "\n";
+            const bool burstSent = cl != INVALID_HANDLE_VALUE && pipeWrite(cl, burst);
+            int handled = 0;
+            const auto burstUntil = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+            while (burstSent && handled < kBurst && std::chrono::steady_clock::now() < burstUntil) {
+                {
+                    std::unique_lock<std::mutex> lk(nm);
+                    ncv.wait_for(lk, std::chrono::milliseconds(50), [&] { return notified > 0; });
+                    notified = 0;
+                }
+                srv.drain([&](const std::string& line) {
+                    ++handled;
+                    return ms.handle(line);
+                });
+            }
+            std::string all;
+            const auto readUntil = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (burstSent && std::count(all.begin(), all.end(), '\n') < kBurst &&
+                   std::chrono::steady_clock::now() < readUntil)
+                pipeRead(cl, all, 100);
+            std::vector<int> ids;
+            for (size_t at = 0, nl2; (nl2 = all.find('\n', at)) != std::string::npos; at = nl2 + 1) {
+                JsonValue r;
+                ids.push_back(parseJson(all.substr(at, nl2 - at), r) ? static_cast<int>(r["id"].asInt()) : -1);
+            }
+            bool inOrder = burstSent && handled == kBurst && ids.size() == static_cast<size_t>(kBurst) &&
+                           all.size() > 2 * 64 * 1024;
+            for (size_t i = 0; inOrder && i < ids.size(); ++i) inOrder = ids[i] == 101 + static_cast<int>(i);
+            const std::string burstState = std::to_string(handled) + " handled, " + std::to_string(ids.size()) +
+                                           " replies, " + std::to_string(all.size() / 1024) + " KiB";
+            expect(inOrder, "McpPipe: 20 replies that back up behind a full pipe still leave in request order (" +
+                                burstState + ")");
+
+            // A wake-up that failed is tried again with the next line: neither line waits for good.
+            {
+                {
+                    std::lock_guard<std::mutex> lk(nm);
+                    failNotify = true;
+                    notified = 0;
+                    notifyCalls = 0;
+                }
+                const bool aSent = cl != INVALID_HANDLE_VALUE && pipeWrite(cl, R"({"jsonrpc":"2.0","id":301,"method":"ping"})" "\n");
+                for (int i = 0; i < 100; ++i) {  // until the failed wake-up has happened
+                    {
+                        std::lock_guard<std::mutex> lk(nm);
+                        if (notifyCalls >= 1) break;
+                    }
+                    Sleep(10);
+                }
+                const bool bSent = aSent && pipeWrite(cl, R"({"jsonrpc":"2.0","id":302,"method":"ping"})" "\n");
+                bool woke = false;
+                {
+                    std::unique_lock<std::mutex> lk(nm);
+                    woke = ncv.wait_for(lk, std::chrono::seconds(2), [&] { return notified > 0; });
+                }
+                int handledAB = 0;
+                srv.drain([&](const std::string& line) {
+                    ++handledAB;
+                    return ms.handle(line);
+                });
+                std::string ab;
+                const auto abUntil = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                while (bSent && std::count(ab.begin(), ab.end(), '\n') < 2 && std::chrono::steady_clock::now() < abUntil)
+                    pipeRead(cl, ab, 100);
+                int calls = 0;
+                {
+                    std::lock_guard<std::mutex> lk(nm);
+                    calls = notifyCalls;
+                }
+                expect(bSent && woke && handledAB == 2 && std::count(ab.begin(), ab.end(), '\n') == 2,
+                       "McpPipe: a wake-up that failed is tried again with the next line (" + std::to_string(calls) +
+                           " notify calls, " + std::to_string(handledAB) + " lines handled)");
+            }
+
+            // A drain that a throw ends with lines still waiting announces them again: they are not stranded.
+            {
+                const std::string pair = std::string(R"({"jsonrpc":"2.0","id":401,"method":"ping"})") + "\n" +
+                                        R"({"jsonrpc":"2.0","id":402,"method":"ping"})" + "\n";
+                {
+                    std::lock_guard<std::mutex> lk(nm);
+                    notified = 0;  // a wake-up left from an earlier check must not stand in for these
+                }
+                const bool sent2 = cl != INVALID_HANDLE_VALUE && pipeWrite(cl, pair);
+                // Both lines in before the drain: the first wake-up, then a moment for the second line.
+                {
+                    std::unique_lock<std::mutex> lk(nm);
+                    ncv.wait_for(lk, std::chrono::seconds(2), [&] { return notified > 0; });
+                    notified = 0;
+                }
+                Sleep(100);
+                bool threw = false;
+                try {
+                    srv.drain([&](const std::string&) -> std::string { throw std::runtime_error("handler failed"); });
+                } catch (const std::runtime_error&) {
+                    threw = true;
+                }
+                bool again = false;
+                {
+                    std::unique_lock<std::mutex> lk(nm);
+                    again = ncv.wait_for(lk, std::chrono::seconds(1), [&] { return notified > 0; });
+                    notified = 0;
+                }
+                int after = 0;
+                srv.drain([&](const std::string& line) {
+                    ++after;
+                    return ms.handle(line);
+                });
+                std::string pong;
+                const auto pUntil = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                while (after == 1 && pong.find('\n') == std::string::npos && std::chrono::steady_clock::now() < pUntil)
+                    pipeRead(cl, pong, 100);
+                expect(sent2 && threw && again && after == 1 && pong.find("402") != std::string::npos,
+                       "McpPipe: a drain a throw ends announces the line still waiting, and the next drain runs it");
+            }
+
+            // A throw on the LAST waiting line leaves nothing to announce — and must not leave the queue marked as
+            // announced: the next line still wakes the app.
+            {
+                {
+                    std::lock_guard<std::mutex> lk(nm);
+                    notified = 0;
+                }
+                const bool s1 = cl != INVALID_HANDLE_VALUE && pipeWrite(cl, R"({"jsonrpc":"2.0","id":501,"method":"ping"})" "\n");
+                bool w1 = false;
+                {
+                    std::unique_lock<std::mutex> lk(nm);
+                    w1 = ncv.wait_for(lk, std::chrono::seconds(2), [&] { return notified > 0; });
+                    notified = 0;
+                }
+                bool threw1 = false;
+                try {
+                    srv.drain([&](const std::string&) -> std::string { throw std::runtime_error("handler failed"); });
+                } catch (const std::runtime_error&) {
+                    threw1 = true;
+                }
+                const bool s2 = s1 && pipeWrite(cl, R"({"jsonrpc":"2.0","id":502,"method":"ping"})" "\n");
+                bool w2 = false;
+                {
+                    std::unique_lock<std::mutex> lk(nm);
+                    w2 = ncv.wait_for(lk, std::chrono::seconds(2), [&] { return notified > 0; });
+                    notified = 0;
+                }
+                int ran = 0;
+                srv.drain([&](const std::string& line) {
+                    ++ran;
+                    return ms.handle(line);
+                });
+                std::string pong2;
+                const auto p2Until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                while (ran == 1 && pong2.find('\n') == std::string::npos && std::chrono::steady_clock::now() < p2Until)
+                    pipeRead(cl, pong2, 100);
+                expect(s2 && w1 && threw1 && w2 && ran == 1 && pong2.find("502") != std::string::npos,
+                       "McpPipe: a throw on the last waiting line leaves the next line able to wake the app");
+            }
+
+            // A line over 1 MiB without a newline costs the client its connection.
+            bool dropped = false;
+            DWORD dropErr = 0;
+            if (cl != INVALID_HANDLE_VALUE) {
+                const std::string chunk(64 * 1024, 'x');
+                for (int i = 0; i < 20 && pipeWrite(cl, chunk); ++i) {}
+                const auto until2 = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                while (!dropped && std::chrono::steady_clock::now() < until2) {
+                    DWORD avail = 0;
+                    if (!PeekNamedPipe(cl, nullptr, 0, nullptr, &avail, nullptr)) {
+                        dropErr = GetLastError();  // the server's DisconnectNamedPipe: NOT_CONNECTED (or BROKEN_PIPE)
+                        dropped = dropErr == ERROR_PIPE_NOT_CONNECTED || dropErr == ERROR_BROKEN_PIPE;
+                        break;
+                    }
+                    Sleep(20);
+                }
+                CloseHandle(cl);
+            }
+            expect(dropped, "McpPipe: a line over 1 MiB drops the connection (client error " + std::to_string(dropErr) + ")");
+
+            // stop() never waits on a client: one that is connected and idle, and one whose replies have backed up
+            // (its writer stalled on a full pipe, within the 5 s it would wait for the client to read).
+            double stopSecs = -1;
+            bool stalled = false;
+            {
+                const HANDLE idle = mcppipe::connect(pname, 2000, &why, &le);
+                const HANDLE slow = mcppipe::connect(pname, 2000, &why, &le);
+                if (idle != INVALID_HANDLE_VALUE && slow != INVALID_HANDLE_VALUE && pipeWrite(slow, burst)) {
+                    int drained = 0;
+                    const auto sUntil = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+                    while (drained < kBurst && std::chrono::steady_clock::now() < sUntil) {
+                        {
+                            std::unique_lock<std::mutex> lk(nm);
+                            ncv.wait_for(lk, std::chrono::milliseconds(50), [&] { return notified > 0; });
+                            notified = 0;
+                        }
+                        srv.drain([&](const std::string& line) {
+                            ++drained;
+                            return ms.handle(line);
+                        });
+                    }
+                    stalled = drained == kBurst;
+                    Sleep(200);  // the writer is in its wait now: the pipe holds 64 KiB of ~200
+                    const auto t0 = std::chrono::steady_clock::now();
+                    srv.stop();
+                    stopSecs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                }
+                if (idle != INVALID_HANDLE_VALUE) CloseHandle(idle);
+                if (slow != INVALID_HANDLE_VALUE) CloseHandle(slow);
+            }
+            char stopBuf[48];
+            std::snprintf(stopBuf, sizeof stopBuf, "%.2f s", stopSecs);
+            expect(stalled && stopSecs >= 0 && stopSecs < 2.0,
+                   std::string("McpPipe: stop() returns at once with an idle client and a stalled writer connected (") +
+                       stopBuf + ")");
+            srv.stop();  // a no-op now: the check above stopped it
+            const HANDLE after = mcppipe::connect(pname, 0, &why, &le);
+            if (after != INVALID_HANDLE_VALUE) CloseHandle(after);
+            const bool gone = after == INVALID_HANDLE_VALUE && le == ERROR_FILE_NOT_FOUND;
+            std::string serr3;
+            const bool again = second.start(pname, nullptr, &serr3);
+            second.stop();
+            expect(gone && again && !srv.running(), "McpPipe: stop() removes the pipe, and the name can be taken again");
+        }
+    }
+
     out("== i18n string catalog (all shipped languages) ==\n");
     {
         using namespace i18n;
@@ -5066,8 +5965,7 @@ int importSource(const std::wstring& source) {
             return 1;
         }
     }
-    size_t slash = source.find_last_of(isUrl ? L"/" : L"\\/");
-    std::wstring name = (slash == std::wstring::npos) ? source : source.substr(slash + 1);
+    const std::wstring name = playlistNameFromSource(source, isUrl);  // as the GUI names it (never the query)
     const long long now = static_cast<long long>(time(nullptr));
     const long long pid = db.addPlaylist(name, source, isUrl, now, doc.epgUrl);
     const int n = db.bulkInsertChannels(pid, doc.channels, now);

@@ -659,5 +659,7 @@
   "StatusAgentSetupMoveFirst": "請先將 RabbitEars 移到「應用程式」檔案夾，然後再次複製設定指令",
   "AgentControlConfirmTitle": "要允許 AI 代理程式控制 RabbitEars 嗎？",
   "AgentControlConfirmBody": "您連接的 AI 代理程式（例如 Claude Code）將可以搜尋您的頻道和電視節目表、播放和停止頻道、調整音量和版面配置、錄影，以及排程錄影。它無法刪除任何內容，也永遠看不到您的串流位址或供應商登入資料。\n\n只有在這部 Mac 上以您自己的使用者帳號執行的 App 才能連接。您可以隨時關閉此功能。",
-  "AgentControlConfirmAllow": "允許"
+  "AgentControlConfirmAllow": "允許",
+  "AgentControlConfirmBodyWin": "您連接的 AI 代理程式（例如 Claude Code）將可以搜尋您的頻道和電視節目表、播放和停止頻道、調整音量和版面配置、錄影，以及排程錄影。它無法刪除任何內容，也永遠看不到您的串流位址或供應商登入資料。\r\n\r\n只有在這部電腦上以您自己的 Windows 帳戶執行的應用程式才能連接。您可以隨時關閉此功能。",
+  "StatusAgentSetupCopiedWin": "已複製設定指令 — 請貼上到 PowerShell 或命令提示字元"
 }

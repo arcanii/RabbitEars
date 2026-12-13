@@ -76,6 +76,10 @@ Both auto-update in place once installed.
   from Settings with no restart, or follow your system language.
 - **Persistence & updates** — everything saved locally in SQLite; in-app
   auto-update (WinSparkle / Sparkle).
+- **AI agent control** — let an AI agent such as Claude Code find channels, read the guide, play,
+  record and schedule recordings over the Model Context Protocol (MCP) (Windows: from 0.2.22). Off
+  until you turn it on under **Settings ▸ AI Agents**; local to your user account only. See
+  [docs/AGENT_CONTROL.md](docs/AGENT_CONTROL.md).
 
 **Windows extras** (the Windows app leads the feature set)
 
@@ -95,13 +99,6 @@ Both auto-update in place once installed.
   **Settings ▸ System… ▸ Beta features**.
 - **System settings** — a runtime log level (Error → Trace) for diagnosing a
   problem without a special build, plus the beta-feature switchboard.
-
-**macOS extras**
-
-- **AI agent control** — let an AI agent such as Claude Code find channels, read the guide, play,
-  record and schedule recordings over the Model Context Protocol (MCP). Off until you turn it on
-  under **Settings ▸ AI Agents**; local to your user account only. See
-  [docs/AGENT_CONTROL.md](docs/AGENT_CONTROL.md).
 
 Planned: an in-progress native-speaker review of the Japanese & Chinese
 translations, more languages, transcoding on record, graduating the dead-link
