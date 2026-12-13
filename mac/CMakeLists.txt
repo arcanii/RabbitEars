@@ -31,7 +31,8 @@ target_link_libraries(RabbitEarsPlatformMac PUBLIC RabbitEarsCore "-framework Fo
 # RabbitEarsCore yet; it lives in mac/ until promotion to common/ — see MeterModel.h).
 add_executable(RabbitEarsSelfTest src/tools/selftest.cpp src/app/MeterModel.cpp src/app/GuideRefresh.mm
   src/app/TankSim.cpp
-  src/app/McpListener.cpp)  # agent control's socket listener — driven over a real Unix socket
+  src/app/McpListener.cpp   # agent control's socket listener — driven over a real Unix socket
+  src/app/AgentSetup.cpp)   # agent control's setup-command path decision — pinned below
 target_include_directories(RabbitEarsSelfTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/app")
 target_link_libraries(RabbitEarsSelfTest PRIVATE RabbitEarsPlatformMac z)  # z: gzip a test guide
 add_test(NAME selftest COMMAND RabbitEarsSelfTest)
@@ -105,6 +106,7 @@ if(RABBITEARS_BUILD_MAC)
     src/app/GuideRefresh.mm   # Refresh Guide's worker (no retained ObjC objects — MRC)
     src/app/MeterModel.cpp
     src/app/McpListener.cpp   # agent control's Unix socket (plain C++ + GCD; no ObjC objects)
+    src/app/AgentSetup.cpp    # agent control's "Copy Claude Code Setup Command" line (pure C++)
     platform/Log.mm
     platform/Updater.mm
     "${RE_MAC_ICNS}"

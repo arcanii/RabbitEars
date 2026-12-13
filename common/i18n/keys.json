@@ -4271,6 +4271,12 @@
     "comment": "Status bar, after the setup command was copied to the clipboard."
   },
   {
+    "id": "StatusAgentSetupMoveFirst",
+    "cluster": "MacUI",
+    "placeholders": [],
+    "comment": "Status bar: RabbitEars is running from the disk image or Downloads (a temporary location), so no setup command was copied."
+  },
+  {
     "id": "AgentControlConfirmTitle",
     "cluster": "MacUI",
     "placeholders": [],

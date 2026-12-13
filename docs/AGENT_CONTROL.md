@@ -16,8 +16,10 @@ own transport (a named pipe) and an `AppControl` over `AppState` — see [Window
 
 1. In RabbitEars: **Settings ⚙ ▸ AI Agents ▸ Allow Agent Control**. A sheet explains what an
    agent can and cannot do; choose **Allow**. It stays on across launches until you turn it off.
-2. **Settings ⚙ ▸ AI Agents ▸ Copy Claude Code Setup Command**, then paste it into Terminal. It
-   looks like:
+2. **Settings ⚙ ▸ AI Agents ▸ Copy Claude Code Setup Command**, then paste it into Terminal.
+   RabbitEars must be installed (in Applications) for this: run from the disk image or from
+   Downloads, macOS runs it from a temporary location, so the command points at an installed copy
+   instead, or — if there is none — copies nothing and asks you to move the app first. It looks like:
    ```sh
    claude mcp add --scope user rabbitears -- '/Applications/RabbitEars.app/Contents/Helpers/rabbitears-mcp'
    ```

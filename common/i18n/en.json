@@ -656,6 +656,7 @@
   "StatusAgentControlOff": "AI agent control is off",
   "StatusAgentControlFailed": "Couldn’t start agent control: {0}",
   "StatusAgentSetupCopied": "Setup command copied — paste it into Terminal",
+  "StatusAgentSetupMoveFirst": "Move RabbitEars to your Applications folder first, then copy the setup command again",
   "AgentControlConfirmTitle": "Let AI agents control RabbitEars?",
   "AgentControlConfirmBody": "An AI agent you connect, such as Claude Code, will be able to search your channels and TV guide, play and stop channels, change the volume and layout, record, and schedule recordings. It can’t delete anything, and it never sees your stream addresses or provider login.\n\nOnly apps running under your own user account on this Mac can connect. You can turn this off at any time.",
   "AgentControlConfirmAllow": "Allow"

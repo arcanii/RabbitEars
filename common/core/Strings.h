@@ -725,6 +725,7 @@ enum class StringId {
     StatusAgentControlOff,
     StatusAgentControlFailed,
     StatusAgentSetupCopied,
+    StatusAgentSetupMoveFirst,
     AgentControlConfirmTitle,
     AgentControlConfirmBody,
     AgentControlConfirmAllow,

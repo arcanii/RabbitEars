@@ -656,6 +656,7 @@
   "StatusAgentControlOff": "AI エージェントによる操作はオフです",
   "StatusAgentControlFailed": "エージェントによる操作を開始できませんでした: {0}",
   "StatusAgentSetupCopied": "設定コマンドをコピーしました — ターミナルに貼り付けてください",
+  "StatusAgentSetupMoveFirst": "先に RabbitEars を「アプリケーション」フォルダに移動してから、設定コマンドをもう一度コピーしてください",
   "AgentControlConfirmTitle": "AI エージェントに RabbitEars の操作を許可しますか？",
   "AgentControlConfirmBody": "Claude Code など、接続した AI エージェントが、チャンネルと番組表の検索、チャンネルの再生と停止、音量とレイアウトの変更、録画、録画予約を行えるようになります。何かを削除することはできず、ストリームのアドレスやプロバイダーのログイン情報を見ることもありません。\n\n接続できるのは、この Mac 上のあなた自身のユーザーアカウントで動作しているアプリだけです。この設定はいつでもオフにできます。",
   "AgentControlConfirmAllow": "許可"

@@ -724,6 +724,7 @@ constexpr std::array<const char*, N> kEn = {{
     "AI agent control is off",  // StatusAgentControlOff
     "Couldn’t start agent control: {0}",  // StatusAgentControlFailed
     "Setup command copied — paste it into Terminal",  // StatusAgentSetupCopied
+    "Move RabbitEars to your Applications folder first, then copy the setup command again",  // StatusAgentSetupMoveFirst
     "Let AI agents control RabbitEars?",  // AgentControlConfirmTitle
     "An AI agent you connect, such as Claude Code, will be able to search your channels and TV guide, play and stop channels, change the volume and layout, record, and schedule recordings. It can’t delete anything, and it never sees your stream addresses or provider login.\n\nOnly apps running under your own user account on this Mac can connect. You can turn this off at any time.",  // AgentControlConfirmBody
     "Allow",  // AgentControlConfirmAllow
@@ -1441,6 +1442,7 @@ constexpr std::array<const char*, N> kJa = {{
     "AI エージェントによる操作はオフです",  // StatusAgentControlOff
     "エージェントによる操作を開始できませんでした: {0}",  // StatusAgentControlFailed
     "設定コマンドをコピーしました — ターミナルに貼り付けてください",  // StatusAgentSetupCopied
+    "先に RabbitEars を「アプリケーション」フォルダに移動してから、設定コマンドをもう一度コピーしてください",  // StatusAgentSetupMoveFirst
     "AI エージェントに RabbitEars の操作を許可しますか？",  // AgentControlConfirmTitle
     "Claude Code など、接続した AI エージェントが、チャンネルと番組表の検索、チャンネルの再生と停止、音量とレイアウトの変更、録画、録画予約を行えるようになります。何かを削除することはできず、ストリームのアドレスやプロバイダーのログイン情報を見ることもありません。\n\n接続できるのは、この Mac 上のあなた自身のユーザーアカウントで動作しているアプリだけです。この設定はいつでもオフにできます。",  // AgentControlConfirmBody
     "許可",  // AgentControlConfirmAllow
@@ -2158,6 +2160,7 @@ constexpr std::array<const char*, N> kZhHant = {{
     "AI 代理程式控制已關閉",  // StatusAgentControlOff
     "無法啟動代理程式控制：{0}",  // StatusAgentControlFailed
     "已複製設定指令 — 請貼上到「終端機」",  // StatusAgentSetupCopied
+    "請先將 RabbitEars 移到「應用程式」檔案夾，然後再次複製設定指令",  // StatusAgentSetupMoveFirst
     "要允許 AI 代理程式控制 RabbitEars 嗎？",  // AgentControlConfirmTitle
     "您連接的 AI 代理程式（例如 Claude Code）將可以搜尋您的頻道和電視節目表、播放和停止頻道、調整音量和版面配置、錄影，以及排程錄影。它無法刪除任何內容，也永遠看不到您的串流位址或供應商登入資料。\n\n只有在這部 Mac 上以您自己的使用者帳號執行的 App 才能連接。您可以隨時關閉此功能。",  // AgentControlConfirmBody
     "允許",  // AgentControlConfirmAllow
@@ -2875,6 +2878,7 @@ constexpr std::array<const char*, N> kZhHK = {{
     "AI 代理程式控制已關閉",  // StatusAgentControlOff
     "無法啟動代理程式控制：{0}",  // StatusAgentControlFailed
     "已複製設定指令 — 請貼上到「終端機」",  // StatusAgentSetupCopied
+    "請先將 RabbitEars 移到「應用程式」檔案夾，然後再次複製設定指令",  // StatusAgentSetupMoveFirst
     "要允許 AI 代理程式控制 RabbitEars 嗎？",  // AgentControlConfirmTitle
     "您連接的 AI 代理程式（例如 Claude Code）將可以搜尋您的頻道和電視節目表、播放和停止頻道、調整音量和版面配置、錄影，以及排程錄影。它無法刪除任何內容，也永遠看不到您的串流位址或供應商登入資料。\n\n只有在這部 Mac 上以您自己的使用者帳號執行的 App 才能連接。您可以隨時關閉此功能。",  // AgentControlConfirmBody
     "允許",  // AgentControlConfirmAllow

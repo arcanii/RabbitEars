@@ -3,6 +3,7 @@
 #import "MainWindowController.h"
 
 #import <IOKit/pwr_mgt/IOPMLib.h>  // IOPMAssertion — keep-awake while recording
+#include <unistd.h>  // access(X_OK) — is an installed relay there to point the setup command at
 
 #include <algorithm>
 #include <atomic>
@@ -47,6 +48,7 @@
 #include "mcp/McpServer.h"
 #include "mcp/McpTools.h"
 #include "McpListener.h"     // ...and the socket the rabbitears-mcp relay connects to
+#include "AgentSetup.h"      // ...and the setup line that registers that relay with Claude Code
 
 #if __has_include("generated/version.h")
 #include "generated/version.h"
@@ -4567,20 +4569,26 @@ static std::string agentSocketPath() {
 }
 
 // Settings ⚙ ▸ AI Agents ▸ Copy Claude Code Setup Command — the one line that registers the relay
-// with Claude Code (user scope: every project). Single-quoted, so a space in the path survives.
+// with Claude Code (user scope: every project). The path it registers must OUTLAST this launch:
+// AgentSetup.h says why the running copy may not (disk image, App Translocation) and what then.
 - (void)copyAgentSetup:(id)__unused sender {
-    auto shq = [](NSString* s) {
-        return [NSString stringWithFormat:@"'%@'", [s stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]];
-    };
-    NSString* helper = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/Helpers/rabbitears-mcp"];
-    NSMutableString* cmd = [NSMutableString stringWithString:@"claude mcp add --scope user"];
+    NSString* bundle = NSBundle.mainBundle.bundlePath;
+    NSNumber* readOnly = nil;
+    [[NSURL fileURLWithPath:bundle] getResourceValue:&readOnly forKey:NSURLVolumeIsReadOnlyKey error:nil];
+    const std::string relay = rabbitears::mac::agentRelayPathForSetup(
+        bundle.fileSystemRepresentation, readOnly.boolValue, NSHomeDirectory().fileSystemRepresentation,
+        [](const std::string& p) { return ::access(p.c_str(), X_OK) == 0; });
+    if (relay.empty()) {  // nothing lasting to point at: copy nothing rather than a line that breaks later
+        diag::info(L"agent control: setup command not copied — running from a temporary location");
+        [self setStatus:Tr(StringId::StatusAgentSetupMoveFirst)];
+        return;
+    }
     // A development profile: the relay must look in the same data folder the app does.
-    if (const char* dataDir = std::getenv("RABBITEARS_DATA_DIR"))
-        [cmd appendFormat:@" -e RABBITEARS_DATA_DIR=%@", shq([NSString stringWithUTF8String:dataDir] ?: @"")];
-    [cmd appendFormat:@" rabbitears -- %@", shq(helper)];
+    const char* dataDir = std::getenv("RABBITEARS_DATA_DIR");
+    const std::string cmd = rabbitears::mac::agentSetupCommand(relay, dataDir ? dataDir : "");
     NSPasteboard* pb = NSPasteboard.generalPasteboard;
     [pb clearContents];
-    [pb setString:cmd forType:NSPasteboardTypeString];
+    [pb setString:([NSString stringWithUTF8String:cmd.c_str()] ?: @"") forType:NSPasteboardTypeString];
     [self setStatus:Tr(StringId::StatusAgentSetupCopied)];
 }
 

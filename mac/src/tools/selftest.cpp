@@ -38,6 +38,7 @@
 #include "mcp/McpServer.h"
 #include "mcp/McpTools.h"
 #include "McpListener.h"      // the app's socket listener — driven over a real Unix socket below
+#include "AgentSetup.h"       // the "Copy Claude Code Setup Command" path decision — pinned below
 #include "core/RecordingRules.h"
 #include "core/SearchFold.h"
 #include "core/UrlCanon.h"
@@ -3286,6 +3287,39 @@ int main() {
             expect(r.err && r.text.find("database") != std::string::npos, "no database: a readable tool error, not a crash");
             mdb.close();
             std::filesystem::remove_all(mdir, mec);
+        }
+
+        // The setup command must register a relay path that OUTLASTS this launch (AgentSetup.h).
+        {
+            using rabbitears::mac::agentRelayPathForSetup;
+            using rabbitears::mac::agentSetupCommand;
+            const std::string relayIn = "/Contents/Helpers/rabbitears-mcp";
+            std::set<std::string> installed;
+            auto exists = [&](const std::string& p) { return installed.count(p) > 0; };
+            expect(agentRelayPathForSetup("/Applications/RabbitEars.app", false, "/Users/u", exists) ==
+                       "/Applications/RabbitEars.app" + relayIn,
+                   "setup path: an installed app points at itself");
+            expect(agentRelayPathForSetup("/Users/u/dev/build-mac/mac/RabbitEars.app", false, "/Users/u", exists) ==
+                       "/Users/u/dev/build-mac/mac/RabbitEars.app" + relayIn,
+                   "setup path: a development build on a writable disk points at itself");
+            const std::string dmg = "/Volumes/RabbitEars/RabbitEars.app";
+            const std::string transl = "/private/var/folders/x/T/AppTranslocation/ABCD-1234/d/RabbitEars.app";
+            expect(agentRelayPathForSetup(dmg, true, "/Users/u", exists).empty() &&
+                       agentRelayPathForSetup(transl, true, "/Users/u", exists).empty() &&
+                       agentRelayPathForSetup(transl, false, "/Users/u", exists).empty(),
+                   "setup path: run from the disk image or translocated, with no installed copy -> nothing (move it first)");
+            installed.insert("/Users/u/Applications/RabbitEars.app" + relayIn);
+            expect(agentRelayPathForSetup(dmg, true, "/Users/u", exists) == "/Users/u/Applications/RabbitEars.app" + relayIn,
+                   "setup path: ...but an installed copy in ~/Applications is used");
+            installed.insert("/Applications/RabbitEars.app" + relayIn);
+            expect(agentRelayPathForSetup(transl, true, "/Users/u", exists) == "/Applications/RabbitEars.app" + relayIn,
+                   "setup path: /Applications wins over ~/Applications");
+            expect(agentSetupCommand("/Applications/Rabbit Ears's.app" + relayIn, "") ==
+                       "claude mcp add --scope user rabbitears -- '/Applications/Rabbit Ears'\\''s.app" + relayIn + "'",
+                   "setup command: the path is single-quoted, an embedded quote escaped");
+            expect(agentSetupCommand("/A/r", "/tmp/my profile") ==
+                       "claude mcp add --scope user -e RABBITEARS_DATA_DIR='/tmp/my profile' rabbitears -- '/A/r'",
+                   "setup command: a RABBITEARS_DATA_DIR profile is handed on with -e");
         }
 
         // The app's listener, over a real Unix socket: newline framing, owner-only, and a bad peer line.
