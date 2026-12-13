@@ -96,6 +96,13 @@ Both auto-update in place once installed.
 - **System settings** — a runtime log level (Error → Trace) for diagnosing a
   problem without a special build, plus the beta-feature switchboard.
 
+**macOS extras**
+
+- **AI agent control** — let an AI agent such as Claude Code find channels, read the guide, play,
+  record and schedule recordings over the Model Context Protocol (MCP). Off until you turn it on
+  under **Settings ▸ AI Agents**; local to your user account only. See
+  [docs/AGENT_CONTROL.md](docs/AGENT_CONTROL.md).
+
 Planned: an in-progress native-speaker review of the Japanese & Chinese
 translations, more languages, transcoding on record, graduating the dead-link
 checker out of beta, and closing the macOS feature gap.

@@ -126,6 +126,14 @@ rm -rf "$cgdir"
 codesign "${opts[@]}" "$pl/plugins.dat"
 echo "   plugins.dat: $(stat -f %z "$pl/plugins.dat") bytes, 0 stale, signed"
 
+# The agent-control relay (Contents/Helpers/rabbitears-mcp, docs/AGENT_CONTROL.md): nested code, so
+# signed before the bundle that seals it — same identity + hardened runtime, and NO entitlements (it
+# needs none: no audio, no JIT, no plugins). An AI agent's client launches it directly, so an unsigned
+# or ad-hoc-only copy would be refused by Gatekeeper on the user's machine.
+helper="$app/Contents/Helpers/rabbitears-mcp"
+[[ -f "$helper" ]] || { echo "error: $helper is missing — build the RabbitEars target (it embeds the relay)" >&2; exit 1; }
+codesign "${opts[@]}" "$helper"
+
 codesign "${opts[@]}" ${ENT:+--entitlements "$ENT"} "$app"
 codesign --verify --deep --strict "$app" && echo "   verify: OK"
 echo "== packaged: $app =="

@@ -21,6 +21,9 @@ add_library(RabbitEarsCore STATIC
   core/UrlCanon.cpp   # one canonical spelling for a stream URL (dedupe) — unit-tested headlessly
   core/XmltvParser.cpp  # XMLTV EPG parser — unit-tested headlessly
   platform/UrlRedact.cpp  # mask provider logins in the log (both log sinks) — unit-tested headlessly
+  mcp/JsonWriter.cpp  # agent control (MCP): the JSON writer core/Json.h leaves out — unit-tested
+  mcp/McpServer.cpp   # agent control: MCP/JSON-RPC message layer, transport-free — unit-tested
+  mcp/McpTools.cpp    # agent control: the tool table + each tool against AppControl — unit-tested
   db/Database.cpp
   ui/DockLayout.cpp   # pure layout-tree logic (no HWNDs) — unit-tested headlessly
   ui/GuideModel.cpp   # the TV Guide's rows + coverage counts from the DB (both GUIs) — unit-tested

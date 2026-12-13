@@ -206,6 +206,11 @@ public:
     // channel's tvg-id; empty when the guide has no coverage there.
     std::vector<Programme> nowNext(long long playlistId, const std::wstring& channelId,
                                    long long nowEpoch);
+    // One channel's schedule: the programmes on its tvg-id overlapping [fromUtc, toUtc), soonest
+    // first, at most `limit` — nowNext() with an end time and a bigger cap (agent control's
+    // whats_on: "what's on BBC One tonight").
+    std::vector<Programme> programmesForChannel(long long playlistId, const std::wstring& channelId,
+                                                long long fromUtc, long long toUtc, int limit);
     // Every programme overlapping [windowStartUtc, windowEndUtc), ordered by channel
     // then start — the timeline-guide query.
     std::vector<Programme> programmesInWindow(long long playlistId, long long windowStartUtc,

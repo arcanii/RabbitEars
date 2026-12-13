@@ -17,6 +17,8 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>    // the MCP socket's mode
+#include <sys/un.h>      // the MCP listener test's client
 #include <unistd.h>
 #include <zlib.h>        // a real .xml.gz body
 #include <cstdlib>  // setenv
@@ -29,7 +31,13 @@
 #include <vector>
 
 #include "core/GuideSources.h"
+#include "core/Json.h"
 #include "core/M3uParser.h"
+#include "mcp/AppControl.h"   // agent control (MCP) — protocol + tools tested below
+#include "mcp/JsonWriter.h"
+#include "mcp/McpServer.h"
+#include "mcp/McpTools.h"
+#include "McpListener.h"      // the app's socket listener — driven over a real Unix socket below
 #include "core/RecordingRules.h"
 #include "core/SearchFold.h"
 #include "core/UrlCanon.h"
@@ -2951,6 +2959,386 @@ int main() {
             expect(busy && lit > 0 && drained > 0,
                    "tank: busy while a stream plays, drawn, and idle again " + std::to_string(drained) +
                        " frames after it stops (the timer can stop)");
+        }
+    }
+
+    // ---- Agent control (MCP): common/mcp + the mac socket listener ---------------------------
+    out("== Agent control (MCP) ==\n");
+    {
+        using namespace rabbitears::mcp;
+
+        // JsonWriter — the half core/Json.h leaves out.
+        {
+            JsonWriter w;
+            w.beginObject().key("a").value(1).key("s").value("q\"\\\n\x01\xC3\xA9")
+                .key("arr").beginArray().value(true).null().beginObject().endObject().endArray().endObject();
+            expect(w.str() == "{\"a\":1,\"s\":\"q\\\"\\\\\\n\\u0001\xC3\xA9\",\"arr\":[true,null,{}]}",
+                   "JsonWriter: commas, nesting, and control characters escaped (UTF-8 passes through)");
+            JsonValue v;
+            expect(parseJson(w.str(), v) && v["s"].asString() == "q\"\\\n\x01\xC3\xA9",
+                   "JsonWriter: its output parses back to the same string");
+            JsonValue big;
+            parseJson(R"({"id":12345678901234567890,"x":[1.50,"y",false]})", big);
+            JsonWriter w2;
+            w2.value(big);
+            expect(w2.str() == R"({"id":12345678901234567890,"x":[1.50,"y",false]})",
+                   "JsonWriter: a parsed value re-serializes byte-identical (a number keeps its token)");
+        }
+
+        // Time — the tools speak ISO 8601 in the user's local zone.
+        {
+            const char* oldTz = std::getenv("TZ");
+            const std::string savedTz = oldTz ? oldTz : "";
+            setenv("TZ", "America/New_York", 1);
+            tzset();
+            const long long E = 1797192000;  // 2026-12-13T20:00:00Z
+            long long t = 0;
+            expect(parseTime("2026-12-13T20:00:00Z", &t) && t == E, "parseTime: Z");
+            expect(parseTime("2026-12-13T15:00-05:00", &t) && t == E, "parseTime: an offset, no seconds");
+            expect(parseTime(" 2026-12-13T15:00:00.250-0500 ", &t) && t == E,
+                   "parseTime: fractional seconds and a colon-less offset, surrounding space trimmed");
+            expect(parseTime("2026-12-13 15:00", &t) && t == E, "parseTime: no offset = the user's local time");
+            expect(parseTime("1797192000", &t) && t == E, "parseTime: bare unix seconds");
+            expect(!parseTime("2026-13-01T00:00Z", &t) && !parseTime("2026-12-13", &t) &&
+                       !parseTime("2026-12-13T25:00", &t) && !parseTime("tonight", &t) &&
+                       !parseTime("2026-12-13T15:00+05:00x", &t) && !parseTime("", &t),
+                   "parseTime: a bad month/hour, a date alone, words, trailing junk and empty all refused");
+            expect(formatLocalTime(E) == "2026-12-13T15:00:00-05:00", "formatLocalTime: winter, -05:00");
+            expect(formatLocalTime(1783182600) == "2026-07-04T12:30:00-04:00", "formatLocalTime: summer, -04:00");
+            expect(parseTime(formatLocalTime(1783182600), &t) && t == 1783182600, "formatLocalTime round-trips");
+            if (oldTz) setenv("TZ", savedTz.c_str(), 1);
+            else unsetenv("TZ");
+            tzset();
+        }
+
+        // The protocol layer, with a stub executor.
+        {
+            int calls = 0;
+            Server s(toolSpecs(),
+                     [&](const std::string& n, const JsonValue&) { ++calls; return toolResult("{\"tool\":\"" + n + "\"}"); },
+                     serverInfo("9.9"));
+            JsonValue r;
+            parseJson(s.handle(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}})"), r);
+            expect(r["jsonrpc"].asString() == "2.0" && r["id"].asInt() == 1 &&
+                       r["result"]["protocolVersion"].asString() == "2025-06-18" &&
+                       r["result"]["capabilities"]["tools"].isObject() &&
+                       r["result"]["serverInfo"]["version"].asString() == "9.9" &&
+                       !r["result"]["instructions"].asString().empty(),
+                   "initialize: a supported revision is echoed; tools advertised; instructions given");
+            parseJson(s.handle(R"({"jsonrpc":"2.0","id":"a-1","method":"initialize","params":{"protocolVersion":"1999-01-01"}})"), r);
+            expect(r["id"].isString() && r["id"].asString() == "a-1" &&
+                       r["result"]["protocolVersion"].asString() == supportedProtocolVersions().front(),
+                   "initialize: an unknown revision gets our newest; a string id echoes as a string");
+            expect(s.handle(R"({"jsonrpc":"2.0","method":"notifications/initialized"})").empty() &&
+                       s.handle(R"({"jsonrpc":"2.0","id":9,"result":{}})").empty(),
+                   "no reply to a notification, or to a response");
+            parseJson(s.handle(R"({"jsonrpc":"2.0","id":2,"method":"ping"})"), r);
+            expect(r["result"].isObject() && r["result"].size() == 0, "ping -> {}");
+            parseJson(s.handle(R"({"jsonrpc":"2.0","id":3,"method":"tools/list"})"), r);
+            const JsonValue& tl = r["result"]["tools"];
+            bool listOk = tl.size() == toolSpecs().size() && tl.size() >= 15;
+            for (const JsonValue& t : tl.elements())
+                listOk = listOk && !t["name"].asString().empty() && !t["description"].asString().empty() &&
+                         t["inputSchema"]["type"].asString() == "object" && t["annotations"]["readOnlyHint"].isBool();
+            bool schemasParse = true;
+            for (const ToolSpec& t : toolSpecs()) {
+                JsonValue sv;
+                schemasParse = schemasParse && t.inputSchema && parseJson(t.inputSchema, sv) && sv.isObject();
+            }
+            expect(listOk && schemasParse, "tools/list: every tool, each with an object inputSchema that parses");
+            parseJson(s.handle(R"({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_status","arguments":{}}})"), r);
+            expect(calls == 1 && r["result"]["content"][0]["type"].asString() == "text" &&
+                       r["result"]["content"][0]["text"].asString() == R"({"tool":"get_status"})" &&
+                       r["result"]["isError"].isBool() && !r["result"]["isError"].asBool(),
+                   "tools/call: reaches the executor; the result comes back wrapped");
+            parseJson(s.handle(R"({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"delete_everything"}})"), r);
+            expect(r["error"]["code"].asInt() == -32602 && calls == 1,
+                   "tools/call: an unknown tool is Invalid params, and never reaches the executor");
+            parseJson(s.handle(R"({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_status","arguments":[1]}})"), r);
+            expect(r["error"]["code"].asInt() == -32602 && calls == 1, "tools/call: non-object arguments refused");
+            parseJson(s.handle(R"({"jsonrpc":"2.0","id":7,"method":"resources/list"})"), r);
+            expect(r["error"]["code"].asInt() == -32601 && r["id"].asInt() == 7, "an unadvertised method: Method not found");
+            parseJson(s.handle("{not json"), r);
+            expect(r["error"]["code"].asInt() == -32700 && r["id"].isNull(), "garbage: Parse error, null id");
+            parseJson(s.handle("[]"), r);
+            expect(r["error"]["code"].asInt() == -32600, "a batch: Invalid Request");
+        }
+
+        // The tools, against a real database and a fake app.
+        {
+            struct FakeApp : AppControl {
+                Database* db = nullptr;
+                long long fixedNow = 0;
+                AppStatus st;
+                std::vector<std::string> log;
+                int favChanged = 0, schedChanged = 0, rulesExpanded = 0;
+                FakeApp() { setLayout(ViewLayout::Single); st.volume = 50; }
+                Database* database() override { return db; }
+                long long now() override { return fixedNow; }
+                AppStatus status() override { return st; }
+                std::string playChannel(const Channel& c, int pane) override {
+                    log.push_back("play " + std::to_string(c.id) + " @" + std::to_string(pane));
+                    st.panes[(size_t)pane].channelId = c.id;
+                    st.panes[(size_t)pane].title = c.name;
+                    st.panes[(size_t)pane].state = PaneState::Opening;
+                    return {};
+                }
+                std::string stopPane(int pane) override {
+                    log.push_back("stop @" + std::to_string(pane));
+                    st.panes[(size_t)pane].channelId = 0;
+                    st.panes[(size_t)pane].state = PaneState::Idle;
+                    return {};
+                }
+                void setVolume(int v) override { st.volume = v; }
+                void setMuted(bool m) override { st.muted = m; }
+                void setLayout(ViewLayout l) override {
+                    st.layout = l;
+                    const size_t n = l == ViewLayout::Split ? 4 : l == ViewLayout::Pip ? 2 : 1;
+                    st.panes.resize(n);
+                    for (size_t i = 0; i < n; ++i) { st.panes[i].index = (int)i; st.panes[i].active = i == 0; }
+                }
+                void setFullscreen(bool on) override { st.fullscreen = on; }
+                std::string setRecording(int pane, bool on) override {
+                    PaneInfo& p = st.panes[(size_t)pane];
+                    if (on && !p.channelId) return "Nothing is playing in that pane.";
+                    p.recording = on;
+                    p.recordingFile = on ? L"/Users/x/Movies/RabbitEars/BBC.mp4" : L"";
+                    return {};
+                }
+                std::wstring recordingFormat() override { return L"mp4"; }
+                void favouritesChanged() override { ++favChanged; }
+                void schedulesChanged() override { ++schedChanged; }
+                int rulesChanged() override { ++rulesExpanded; return 3; }
+            };
+
+            const std::filesystem::path mdir = std::filesystem::temp_directory_path() / "rabbitears_selftest_mcp";
+            std::error_code mec;
+            std::filesystem::remove_all(mdir, mec);
+            std::filesystem::create_directories(mdir, mec);
+            Database mdb;
+            expect(mdb.open((mdir / "mcp.db").wstring()), "mcp: a fresh DB opens");
+            const long long now = 1'800'000'000;
+            // 🔒 Credential-shaped URLs everywhere a URL lives: none of these strings may reach a tool's output.
+            const long long pid = mdb.addPlaylist(L"Mcp", L"http://prov.example/get.php?username=USERX&password=SECRETPW",
+                                                  true, 1000, L"http://prov.example/xmltv.php?username=USERX&password=SECRETPW");
+            auto pc = [](const wchar_t* name, const wchar_t* group, const wchar_t* tvg, int chno, const wchar_t* url) {
+                ParsedChannel c;
+                c.name = name;
+                c.groupTitle = group;
+                c.tvgId = tvg;
+                c.chno = chno;
+                c.streamUrl = url;
+                c.logoUrl = L"http://prov.example/USERX/SECRETPW/logo.png";
+                c.userAgent = L"UA-SECRETPW";
+                return c;
+            };
+            mdb.bulkInsertChannels(pid, {pc(L"BBC One HD", L"UK;News", L"bbc1.uk", 101, L"http://prov.example/live/USERX/SECRETPW/101.ts"),
+                                         pc(L"CNN", L"News", L"cnn.us", -1, L"http://prov.example/live/USERX/SECRETPW/102.ts"),
+                                         pc(L"Cartoon Net", L"Kids", L"", -1, L"http://prov.example/live/USERX/SECRETPW/103.ts")},
+                                   1000);
+            auto prog = [](const wchar_t* ch, long long s, long long e, const wchar_t* title) {
+                Programme p;
+                p.channelId = ch;
+                p.startUtc = s;
+                p.stopUtc = e;
+                p.title = title;
+                p.descr = L"About " + std::wstring(title);
+                return p;
+            };
+            mdb.bulkInsertProgrammes(pid, {prog(L"bbc1.uk", now - 600, now + 1200, L"The News at Six"),
+                                           prog(L"bbc1.uk", now + 1200, now + 3000, L"EastEnders"),
+                                           prog(L"bbc1.uk", now + 4000, now + 9000, L"Film Night"),
+                                           prog(L"cnn.us", now - 60, now + 3540, L"Newsroom")},
+                                     now);
+            mdb.rebuildProgrammeIndex();
+            const auto all = mdb.channelsByPlaylist(pid);
+            const long long bbc = findId(all, L"BBC One HD"), cnn = findId(all, L"CNN"), kids = findId(all, L"Cartoon Net");
+
+            FakeApp app;
+            app.db = &mdb;
+            app.fixedNow = now;
+            std::string allOutput;
+            struct Res { bool err = true; JsonValue body; std::string text; };
+            auto call = [&](const char* name, const std::string& argsJson) {
+                JsonValue args;
+                parseJson(argsJson, args);
+                const std::string raw = callTool(app, name, args);
+                allOutput += raw;
+                Res res;
+                JsonValue r;
+                if (!parseJson(raw, r)) return res;
+                res.err = r["isError"].asBool();
+                res.text = r["content"][0]["text"].asString();
+                if (!res.err) parseJson(res.text, res.body);
+                return res;
+            };
+
+            Res r = call("search_channels", R"({"query":"bbc"})");
+            expect(!r.err && r.body["channels"].size() == 1 && r.body["channels"][0]["id"].asInt64() == bbc &&
+                       r.body["channels"][0]["number"].asInt() == 101 && r.body["channels"][0]["has_guide"].asBool() &&
+                       !r.body["truncated"].asBool(),
+                   "search_channels: by name — id, number, has_guide");
+            r = call("search_channels", R"({"query":"n","group":"news","limit":1})");
+            expect(!r.err && r.body["channels"].size() == 1 && r.body["truncated"].asBool(),
+                   "search_channels: text + group (one of a ';' list, any case), capped with truncated set");
+            r = call("search_channels", R"({"query":"bbc","group":"UK;News"})");
+            expect(!r.err && r.body["channels"].size() == 1,
+                   "search_channels: text + a whole multi-group title, as list_groups spells it");
+            r = call("search_channels", "{}");
+            expect(r.err && !r.text.empty(), "search_channels: nothing to search by is an error the agent can read");
+
+            r = call("play_channel", "{\"channel_id\":" + std::to_string(bbc) + "}");
+            expect(!r.err && app.log.size() == 1 && app.log[0] == "play " + std::to_string(bbc) + " @0",
+                   "play_channel: by id, into the active pane");
+            r = call("play_channel", R"({"number":101,"pane":3})");
+            expect(r.err && app.log.size() == 1, "play_channel: a pane the layout lacks is refused, nothing played");
+            r = call("play_channel", R"({"channel_id":987654})");
+            expect(r.err && app.log.size() == 1, "play_channel: an unknown channel is refused");
+
+            r = call("get_status", "{}");
+            expect(!r.err && r.body["layout"].asString() == "single" && r.body["panes"].size() == 1 &&
+                       r.body["panes"][0]["state"].asString() == "opening" &&
+                       r.body["panes"][0]["channel"]["id"].asInt64() == bbc &&
+                       r.body["panes"][0]["on_now"]["title"].asString() == "The News at Six",
+                   "get_status: the pane's channel, state and the programme on now");
+
+            r = call("whats_on", "{\"channel_id\":" + std::to_string(bbc) + ",\"hours\":1}");
+            expect(!r.err && r.body["programmes"].size() == 2 && r.body["programmes"][0]["on_now"].asBool() &&
+                       r.body["programmes"][1]["title"].asString() == "EastEnders",
+                   "whats_on: now and next within the window (Film Night starts after it)");
+            r = call("whats_on", "{\"channel_id\":" + std::to_string(kids) + "}");
+            expect(!r.err && r.body["programmes"].size() == 0 && !r.body["note"].asString().empty(),
+                   "whats_on: a channel with no guide id says so");
+
+            r = call("search_guide", R"({"query":"eastend"})");
+            expect(!r.err && r.body["programmes"].size() == 1 &&
+                       r.body["programmes"][0]["channel"]["id"].asInt64() == bbc,
+                   "search_guide: finds the programme and resolves the channel it airs on");
+
+            r = call("set_favourite", "{\"channel_id\":" + std::to_string(cnn) + ",\"favourite\":true}");
+            expect(!r.err && r.body["channel"]["favourite"].asBool() && app.favChanged == 1,
+                   "set_favourite: stars the channel and tells the app");
+            r = call("search_channels", R"({"favourites_only":true})");
+            expect(!r.err && r.body["channels"].size() == 1 && r.body["channels"][0]["id"].asInt64() == cnn,
+                   "search_channels: favourites_only");
+
+            r = call("set_audio", R"({"volume":150})");
+            expect(!r.err && app.st.volume == 100, "set_audio: volume clamped to 100");
+            r = call("set_audio", R"({"muted":true})");
+            expect(!r.err && r.body["muted"].asBool(), "set_audio: mute");
+            r = call("set_view", R"({"layout":"split","fullscreen":true})");
+            expect(!r.err && r.body["panes"].asInt() == 4 && app.st.fullscreen, "set_view: split + full screen");
+            r = call("set_view", R"({"layout":"tiles"})");
+            expect(r.err, "set_view: an unknown layout is refused");
+            r = call("play_channel", "{\"channel_id\":" + std::to_string(cnn) + ",\"pane\":3}");
+            expect(!r.err && app.log.back() == "play " + std::to_string(cnn) + " @3", "play_channel: into pane 3 of the split");
+
+            r = call("set_recording", R"({"recording":true,"pane":2})");
+            expect(r.err && r.text == "Nothing is playing in that pane.", "set_recording: the app's refusal reaches the agent");
+            r = call("set_recording", R"({"recording":true})");
+            expect(!r.err && r.body["recording"].asBool() && !r.body["file"].asString().empty(),
+                   "set_recording: starts on the active pane and reports the file");
+
+            const std::string at20 = formatLocalTime(now + 1200), at50 = formatLocalTime(now + 3000);
+            r = call("schedule_recording", "{\"channel_id\":" + std::to_string(bbc) + ",\"start\":\"" + at20 +
+                                               "\",\"end\":\"" + at50 + "\",\"title\":\"EastEnders\"}");
+            const auto scheds = mdb.listSchedules();
+            expect(!r.err && r.body["scheduled"]["id"].asInt64() > 0 && app.schedChanged == 1 && scheds.size() == 1 &&
+                       scheds[0].streamUrl == L"http://prov.example/live/USERX/SECRETPW/101.ts" &&
+                       scheds[0].mux == L"mp4" && scheds[0].startUtc == now + 1200 && r.body["warning"].isNull(),
+                   "schedule_recording: queued with the captured stream and the user's format; scheduler poked");
+            r = call("schedule_recording", "{\"channel_id\":" + std::to_string(cnn) + ",\"start\":\"" + at20 +
+                                               "\",\"end\":\"" + at50 + "\"}");
+            expect(!r.err && !r.body["warning"].asString().empty(), "schedule_recording: an overlap is warned about");
+            r = call("schedule_recording", "{\"channel_id\":" + std::to_string(bbc) + ",\"start\":\"" + at50 +
+                                               "\",\"end\":\"" + at20 + "\"}");
+            expect(r.err, "schedule_recording: end before start refused");
+            r = call("schedule_recording", "{\"channel_id\":" + std::to_string(bbc) +
+                                               ",\"start\":\"2020-01-01T10:00Z\",\"end\":\"2020-01-01T11:00Z\"}");
+            expect(r.err && mdb.listSchedules().size() == 2, "schedule_recording: the past refused, nothing written");
+
+            r = call("add_series_rule", "{\"channel_id\":" + std::to_string(kids) + ",\"title\":\"Toons\"}");
+            expect(r.err, "add_series_rule: a channel without guide data is refused");
+            r = call("add_series_rule", "{\"channel_id\":" + std::to_string(bbc) + ",\"title\":\"EastEnders\"}");
+            expect(!r.err && r.body["recordings_queued"].asInt() == 3 && app.rulesExpanded == 1 && mdb.listRules().size() == 1,
+                   "add_series_rule: saved, expanded at once, count reported");
+
+            r = call("list_recordings", "{}");
+            expect(!r.err && r.body["recordings"].size() == 2 && r.body["series_rules"].size() == 1,
+                   "list_recordings: the queue and the rules");
+            r = call("list_playlists", "{}");
+            expect(!r.err && r.body["playlists"].size() == 1 && r.body["playlists"][0]["has_guide"].asBool(),
+                   "list_playlists");
+            r = call("list_groups", R"({"query":"kid"})");
+            expect(!r.err && r.body["groups"].size() == 1 && r.body["groups"][0].asString() == "Kids", "list_groups: filtered");
+            r = call("stop_playback", R"({"pane":3})");
+            expect(!r.err && app.log.back() == "stop @3", "stop_playback: the given pane");
+            r = call("no_such_tool", "{}");
+            expect(r.err, "callTool: an unknown name is a tool error");
+
+            // 🔒 The point of writeChannel's allow-list: 25-odd tool results, and no URL or login in any.
+            expect(allOutput.find("SECRETPW") == std::string::npos && allOutput.find("USERX") == std::string::npos &&
+                       allOutput.find("prov.example") == std::string::npos && allOutput.find("http") == std::string::npos,
+                   "🔒 no tool output carries a stream, playlist, logo or guide URL, or the login inside one");
+
+            app.db = nullptr;
+            r = call("search_channels", R"({"query":"bbc"})");
+            expect(r.err && r.text.find("database") != std::string::npos, "no database: a readable tool error, not a crash");
+            mdb.close();
+            std::filesystem::remove_all(mdir, mec);
+        }
+
+        // The app's listener, over a real Unix socket: newline framing, owner-only, and a bad peer line.
+        {
+            const std::filesystem::path ldir = std::filesystem::temp_directory_path() / "rabbitears_selftest_sock";
+            std::error_code lec;
+            std::filesystem::remove_all(ldir, lec);
+            std::filesystem::create_directories(ldir, lec);
+            const std::string sock = (ldir / "mcp.sock").string();
+            rabbitears::mac::McpListener listener;
+            std::string lerr;
+            Server ls(toolSpecs(), [](const std::string&, const JsonValue&) { return toolResult("{}"); }, serverInfo("t"));
+            // Run the handler right on the listener's queue (the app posts it to the main queue instead).
+            const bool started = listener.start(sock, [&](const std::string& line) { return ls.handle(line); }, &lerr,
+                                                [](std::function<void()> job) { job(); });
+            expect(started, "McpListener: starts" + (lerr.empty() ? std::string() : " (" + lerr + ")"));
+            struct stat sst{};
+            expect(::stat(sock.c_str(), &sst) == 0 && (sst.st_mode & 0077) == 0,
+                   "McpListener: the socket is owner-only (no group/other bits)");
+            rabbitears::mac::McpListener second;
+            expect(!second.start(sock, [](const std::string&) { return std::string(); }, &lerr),
+                   "McpListener: a second listener will not steal a live socket");
+
+            const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+            sockaddr_un sa{};
+            sa.sun_family = AF_UNIX;
+            std::snprintf(sa.sun_path, sizeof sa.sun_path, "%s", sock.c_str());
+            const bool connected = ::connect(fd, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0;
+            timeval tv{5, 0};
+            ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+            // Two requests in ONE write, the second split across a notification — framing is by newline only.
+            const std::string req = R"({"jsonrpc":"2.0","id":1,"method":"ping"})" "\n"
+                                    R"({"jsonrpc":"2.0","method":"notifications/initialized"})" "\r\n"
+                                    R"({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_status"}})" "\n";
+            const bool sent = connected && ::write(fd, req.data(), req.size()) == (ssize_t)req.size();
+            std::string got;
+            char buf[4096];
+            while (std::count(got.begin(), got.end(), '\n') < 2) {
+                const ssize_t n = ::read(fd, buf, sizeof buf);
+                if (n <= 0) break;
+                got.append(buf, (size_t)n);
+            }
+            JsonValue l1, l2;
+            const size_t nl = got.find('\n');
+            const bool two = nl != std::string::npos && parseJson(got.substr(0, nl), l1) &&
+                             parseJson(got.substr(nl + 1, got.find('\n', nl + 1) - nl - 1), l2);
+            expect(sent && two && l1["id"].asInt() == 1 && l1["result"].isObject() && l2["id"].asInt() == 2 &&
+                       l2["result"]["content"].isArray(),
+                   "McpListener: two requests in one write -> two replies, in order; the notification gets none");
+            ::close(fd);
+            listener.stop();
+            expect(!std::filesystem::exists(sock), "McpListener: stop() removes the socket file");
+            std::filesystem::remove_all(ldir, lec);
         }
     }
 

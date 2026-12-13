@@ -43,6 +43,10 @@
 #include "platform/LogSecrets.h"
 #include "platform/TimeZone.h"  // catch-up: the server's zone on the programme's day
 #include "platform/Updater.h"
+#include "mcp/AppControl.h"  // agent control (MCP): what the tools need from us — docs/AGENT_CONTROL.md
+#include "mcp/McpServer.h"
+#include "mcp/McpTools.h"
+#include "McpListener.h"     // ...and the socket the rabbitears-mcp relay connects to
 
 #if __has_include("generated/version.h")
 #include "generated/version.h"
@@ -209,7 +213,49 @@ static const int kMaxPanes = 4;  // 2×2 is the largest grid
 // recording scheduler) — deferred until the window is shown and the ToU sheet (if any) is
 // accepted, so none of it runs behind a hidden gate on a non-activating launch.
 - (void)finishStartup;
+
+// Agent control (MCP) — the AppControl surface MacAgentControl forwards to; implemented at the end
+// of the @implementation. Main thread only (the listener posts every call there).
+- (rabbitears::Database*)agentDatabase;
+- (rabbitears::mcp::AppStatus)agentStatus;
+- (std::string)agentPlay:(const rabbitears::Channel&)c pane:(int)idx;
+- (std::string)agentStopPane:(int)idx;
+- (void)agentSetVolume:(int)volume;
+- (void)agentSetMuted:(BOOL)muted;
+- (void)agentSetLayout:(rabbitears::mcp::ViewLayout)layout;
+- (void)agentSetFullscreen:(BOOL)on;
+- (std::string)agentSetRecording:(BOOL)on pane:(int)idx;
+- (std::wstring)agentRecordingFormat;
+- (void)agentFavouritesChanged;
+- (void)agentSchedulesChanged;
+- (int)agentRulesChanged;
 @end
+
+namespace {
+// The running app as the agent tools (common/mcp/McpTools) see it. Every call forwards to the
+// controller method a click reaches, so an agent's Play or Record goes through the same
+// one-connection gate (VOD sync + dead-link sweep stand down) as the user's.
+class MacAgentControl final : public rabbitears::mcp::AppControl {
+public:
+    explicit MacAgentControl(MainWindowController* c) : c_(c) {}
+    rabbitears::Database* database() override { return [c_ agentDatabase]; }
+    rabbitears::mcp::AppStatus status() override { return [c_ agentStatus]; }
+    std::string playChannel(const rabbitears::Channel& ch, int pane) override { return [c_ agentPlay:ch pane:pane]; }
+    std::string stopPane(int pane) override { return [c_ agentStopPane:pane]; }
+    void setVolume(int v) override { [c_ agentSetVolume:v]; }
+    void setMuted(bool m) override { [c_ agentSetMuted:m]; }
+    void setLayout(rabbitears::mcp::ViewLayout l) override { [c_ agentSetLayout:l]; }
+    void setFullscreen(bool on) override { [c_ agentSetFullscreen:on]; }
+    std::string setRecording(int pane, bool on) override { return [c_ agentSetRecording:on pane:pane]; }
+    std::wstring recordingFormat() override { return [c_ agentRecordingFormat]; }
+    void favouritesChanged() override { [c_ agentFavouritesChanged]; }
+    void schedulesChanged() override { [c_ agentSchedulesChanged]; }
+    int rulesChanged() override { return [c_ agentRulesChanged]; }
+
+private:
+    MainWindowController* __unsafe_unretained c_;  // owns this object; app-lifetime
+};
+}  // namespace
 
 // Set at quit: a running Refresh Guide stops at its next download or transaction boundary.
 namespace {
@@ -346,6 +392,13 @@ float programmeDbfs(float capturedDb, float slider) {
     id                            _guideWC;                // TvGuideWindowController (lazily created; app-lifetime)
     CGFloat                       _gridWidth;              // channel-grid width; the video pane fills the rest
     int                           _preMuteVolume;          // volume to restore when un-muting
+    // Agent control (MCP, docs/AGENT_CONTROL.md) — off unless Settings ▸ AI Agents ▸ Allow Agent
+    // Control is on ("agent_control" = "1"). Built on first use; the listener is the on/off switch.
+    std::unique_ptr<rabbitears::mcp::AppControl>  _agentApp;
+    std::unique_ptr<rabbitears::mcp::Server>      _agentServer;
+    std::unique_ptr<rabbitears::mac::McpListener> _agentListener;
+    int                                           _fullscreenTarget;  // -1 none, else where a requested
+                                                                      // full-screen transition is going
 }
 
 - (instancetype)init {
@@ -355,6 +408,7 @@ float programmeDbfs(float capturedDb, float slider) {
         _engine->init();  // create the shared libVLC instance once (loads the plugins)
         _viewMode = ViewMode::Single;
         _activePane = 0;
+        _fullscreenTarget = -1;  // no full-screen transition requested
         // Pane 0 (the active pane). Its player is created now so early -showWindow calls
         // (e.g. setVolume) work; its video surface is built in -showWindow with the window.
         auto pane = std::make_unique<MacVideoPane>();
@@ -797,6 +851,8 @@ static std::wstring friendlyName(const std::wstring& src, bool isUrl) {
 
     [self restoreLastPlaylist];
     [self startScheduler];  // begin the ~30s recording-scheduler tick
+    // Agent control comes back as the user left it — and, like everything here, only after the ToU gate.
+    if (_db) if (auto ac = _db->getSetting(L"agent_control"); ac && *ac == L"1") [self startAgentControl];
 }
 
 // ---- multi-view pane accessors ----
@@ -931,8 +987,11 @@ static std::wstring friendlyName(const std::wstring& src, bool isUrl) {
 }
 
 // NSWindowDelegate — native full-screen enter/exit drives the display-sleep assertion above.
-- (void)windowDidEnterFullScreen:(NSNotification*)__unused n { [self updateDisplaySleepAssertion]; }
-- (void)windowDidExitFullScreen:(NSNotification*)__unused n  { [self updateDisplaySleepAssertion]; }
+- (void)windowDidEnterFullScreen:(NSNotification*)__unused n { _fullscreenTarget = -1; [self updateDisplaySleepAssertion]; }
+- (void)windowDidExitFullScreen:(NSNotification*)__unused n  { _fullscreenTarget = -1; [self updateDisplaySleepAssertion]; }
+// A transition can also fail (another space mid-animation); then the window is where it was.
+- (void)windowDidFailToEnterFullScreen:(NSWindow*)__unused w { _fullscreenTarget = -1; }
+- (void)windowDidFailToExitFullScreen:(NSWindow*)__unused w  { _fullscreenTarget = -1; }
 
 // NSMenuDelegate — rebuild the video right-click menu fresh on each open so its checkmarks track the
 // live state (the mac peer of the Win32 WM_RBUTTONUP view menu: Video Only / Fullscreen / view modes).
@@ -1925,8 +1984,11 @@ static bool trimToGridCap(std::vector<Channel>& ch) {
     return path;
 }
 
-- (void)toggleRecord:(id)__unused sender {
-    MacVideoPane* p = [self activePane];
+- (void)toggleRecord:(id)__unused sender { [self toggleRecordInPane:[self activePane]]; }
+
+// The Record button's work for ANY pane — the button passes the active one; agent control
+// (-agentSetRecording:pane:) may name another, without moving the audio focus to it.
+- (void)toggleRecordInPane:(MacVideoPane*)p {
     if (!p) return;
     // Recording opens a SECOND connection to the provider (the headless recorder has its own
     // socket), so it claims connection budget exactly like playback does — stand the sync down.
@@ -3709,6 +3771,19 @@ std::optional<SavedLayout> parseLayout(const std::wstring& blob) {
     }
     langItem.submenu = langMenu;
 
+    // AI Agents ▸ — agent control (MCP): the on/off switch, and the line that connects Claude Code.
+    // Built fresh on each gear open, so the ✓ tracks the listener without an explicit refresh.
+    [m addItem:[NSMenuItem separatorItem]];
+    NSMenuItem* agentItem = [m addItemWithTitle:Tr(StringId::MenuAgentControlSubmenu) action:nil keyEquivalent:@""];
+    NSMenu* agentMenu = [[[NSMenu alloc] init] autorelease];
+    NSMenuItem* allowAgents = [agentMenu addItemWithTitle:Tr(StringId::MenuAgentControlAllow)
+                                                   action:@selector(toggleAgentControl:) keyEquivalent:@""];
+    allowAgents.target = self;
+    allowAgents.state = [self agentControlOn] ? NSControlStateValueOn : NSControlStateValueOff;
+    [[agentMenu addItemWithTitle:Tr(StringId::MenuAgentControlCopySetup)
+                          action:@selector(copyAgentSetup:) keyEquivalent:@""] setTarget:self];
+    agentItem.submenu = agentMenu;
+
     // Logging ▸ — the mac peer of Win32's Settings ▸ System page. Only the LOG LEVEL is carried
     // over: the other half of that page is the beta-feature switchboard, and FeatureFlags.h
     // declares its enum with NO enumerators, so porting it would render an empty box.
@@ -4417,6 +4492,212 @@ std::optional<SavedLayout> parseLayout(const std::wstring& blob) {
                                               : NSColor.controlTextColor;
     else                   color = NSColor.controlTextColor;
     [cell setTextColor:color];  // cell is id + guarded by respondsToSelector: above
+}
+
+// ==== Agent control (MCP) — docs/AGENT_CONTROL.md ==============================================
+// An AI agent's MCP client launches Contents/Helpers/rabbitears-mcp, which connects to a Unix
+// socket beside the database. McpListener reads each JSON-RPC line, posts it to the main queue, and
+// the shared McpServer + McpTools (common/mcp) run it against MacAgentControl — i.e. against the
+// methods below, which call the same controller methods a click does.
+
+// Beside the database, so a RABBITEARS_DATA_DIR profile gets its own socket — and the relay, which
+// honours the same variable, finds it.
+static std::string agentSocketPath() {
+    const std::filesystem::path db{rabbitears::Database::defaultDbPath()};
+    return (db.parent_path() / "mcp.sock").string();
+}
+
+- (BOOL)agentControlOn { return _agentListener && _agentListener->running(); }
+
+- (BOOL)startAgentControl {
+    if (!_db) return NO;
+    if ([self agentControlOn]) return YES;
+    if (!_agentApp) _agentApp = std::make_unique<MacAgentControl>(self);
+    if (!_agentServer) {
+        rabbitears::mcp::AppControl* app = _agentApp.get();  // both app-lifetime, owned by self
+        _agentServer = std::make_unique<rabbitears::mcp::Server>(
+            rabbitears::mcp::toolSpecs(),
+            [app](const std::string& name, const rabbitears::JsonValue& args) {
+                return rabbitears::mcp::callTool(*app, name, args);
+            },
+            rabbitears::mcp::serverInfo(utf8FromWide(RE_VERSION_FULL_W)));
+    }
+    if (!_agentListener) _agentListener = std::make_unique<McpListener>();
+    rabbitears::mcp::Server* server = _agentServer.get();
+    std::string err;
+    if (!_agentListener->start(agentSocketPath(), [server](const std::string& line) { return server->handle(line); },
+                               &err)) {
+        diag::warn(L"agent control: could not start: " + wideFromUtf8(err));
+        [self setStatus:TrF(StringId::StatusAgentControlFailed, {[NSString stringWithUTF8String:err.c_str()] ?: @""})];
+        return NO;
+    }
+    diag::info(L"agent control: listening");
+    return YES;
+}
+
+- (void)stopAgentControl {
+    if (!_agentListener || !_agentListener->running()) return;
+    _agentListener->stop();
+    diag::info(L"agent control: stopped");
+}
+
+// Settings ⚙ ▸ AI Agents ▸ Allow Agent Control. Turning it ON asks first — the sheet says what an
+// agent can and cannot do; turning it off is immediate.
+- (void)toggleAgentControl:(id)__unused sender {
+    if (!_db) { [self setStatus:Tr(StringId::MacMainWindowDbUnavailable)]; return; }
+    if ([self agentControlOn]) {
+        [self stopAgentControl];
+        _db->setSetting(L"agent_control", L"0");
+        [self setStatus:Tr(StringId::StatusAgentControlOff)];
+        return;
+    }
+    NSAlert* a = [[NSAlert alloc] init];  // released by the sheet's completion (MRC; block-retained until then)
+    a.messageText = Tr(StringId::AgentControlConfirmTitle);
+    a.informativeText = Tr(StringId::AgentControlConfirmBody);
+    [a addButtonWithTitle:Tr(StringId::AgentControlConfirmAllow)];
+    [a addButtonWithTitle:Tr(StringId::ButtonCancel)];
+    [a beginSheetModalForWindow:_window completionHandler:^(NSModalResponse resp) {
+        [a release];
+        if (resp != NSAlertFirstButtonReturn) return;
+        if ([self startAgentControl]) {
+            self->_db->setSetting(L"agent_control", L"1");
+            [self setStatus:Tr(StringId::StatusAgentControlOn)];
+        }
+    }];
+}
+
+// Settings ⚙ ▸ AI Agents ▸ Copy Claude Code Setup Command — the one line that registers the relay
+// with Claude Code (user scope: every project). Single-quoted, so a space in the path survives.
+- (void)copyAgentSetup:(id)__unused sender {
+    auto shq = [](NSString* s) {
+        return [NSString stringWithFormat:@"'%@'", [s stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]];
+    };
+    NSString* helper = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/Helpers/rabbitears-mcp"];
+    NSMutableString* cmd = [NSMutableString stringWithString:@"claude mcp add --scope user"];
+    // A development profile: the relay must look in the same data folder the app does.
+    if (const char* dataDir = std::getenv("RABBITEARS_DATA_DIR"))
+        [cmd appendFormat:@" -e RABBITEARS_DATA_DIR=%@", shq([NSString stringWithUTF8String:dataDir] ?: @"")];
+    [cmd appendFormat:@" rabbitears -- %@", shq(helper)];
+    NSPasteboard* pb = NSPasteboard.generalPasteboard;
+    [pb clearContents];
+    [pb setString:cmd forType:NSPasteboardTypeString];
+    [self setStatus:Tr(StringId::StatusAgentSetupCopied)];
+}
+
+// ---- the AppControl surface ----
+
+- (rabbitears::Database*)agentDatabase { return _db.get(); }
+
+- (rabbitears::mcp::AppStatus)agentStatus {
+    using namespace rabbitears::mcp;
+    AppStatus st;
+    st.layout = _viewMode == ViewMode::Split ? ViewLayout::Split
+              : _viewMode == ViewMode::Pip   ? ViewLayout::Pip
+                                             : ViewLayout::Single;
+    // toggleFullScreen: animates; report where a requested transition is GOING, so set_view's own
+    // reply (read straight after the request) is not the state it is leaving.
+    st.fullscreen = _fullscreenTarget >= 0 ? _fullscreenTarget == 1
+                                           : (_window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+    st.volume = (int)std::lround(_volume.doubleValue);
+    st.muted = st.volume == 0;  // the app mutes by going to 0 (-toggleMute: remembers the level)
+    for (int i = 0; i < (int)_panes.size(); ++i) {
+        MacVideoPane* p = _panes[(size_t)i].get();
+        PaneInfo pi;
+        pi.index = i;
+        pi.active = i == _activePane;
+        pi.catchup = p->catchup;
+        pi.channelId = p->catchup ? 0 : p->channelId;  // a catch-up programme is not a channel
+        pi.title = p->channel.name;
+        if (p->channelId == 0 && !p->catchup) pi.state = PaneState::Idle;
+        else if (p->player->isPaused()) pi.state = PaneState::Paused;
+        else switch (p->player->playState()) {
+            case VlcPlayerMac::PlayState::Playing: pi.state = PaneState::Playing; break;
+            case VlcPlayerMac::PlayState::Error:   pi.state = PaneState::Error; break;
+            case VlcPlayerMac::PlayState::Ended:   pi.state = PaneState::Ended; break;
+            default:                               pi.state = PaneState::Opening; break;
+        }
+        pi.recording = p->player->isRecording();
+        if (pi.recording) pi.recordingFile = p->player->recordingFile();
+        st.panes.push_back(std::move(pi));
+    }
+    return st;
+}
+
+- (std::string)agentPlay:(const Channel&)c pane:(int)idx {
+    if (idx < 0 || idx >= (int)_panes.size()) return "There is no such pane in the current layout.";
+    if (_window.isMiniaturized) [_window deminiaturize:nil];  // asked to play: show it (without stealing focus)
+    [self playChannel:c intoPane:idx];
+    return {};
+}
+
+- (std::string)agentStopPane:(int)idx {
+    if (idx < 0 || idx >= (int)_panes.size()) return "There is no such pane in the current layout.";
+    if (idx == _activePane) {
+        [self stop:nil];  // the Stop button: also resets the title, meters and status
+        return {};
+    }
+    // A background pane: what -stop: does to its player and "now playing", without the active
+    // pane's chrome. (Its recorder, like the button's, is left running.)
+    MacVideoPane* p = _panes[(size_t)idx].get();
+    p->player->stop();
+    p->channel = Channel{};
+    p->channelId = 0;
+    p->catchup = false;
+    p->catchupPlayed = false;
+    return {};
+}
+
+- (void)agentSetVolume:(int)volume {
+    _volume.doubleValue = volume;
+    [self volumeChanged:nil];  // applies, persists, and moves the mute button like a slider drag
+}
+
+- (void)agentSetMuted:(BOOL)muted {
+    if (muted == (_volume.doubleValue == 0)) return;
+    if (!muted && _preMuteVolume <= 0) _preMuteVolume = 100;
+    [self toggleMute:nil];
+}
+
+- (void)agentSetLayout:(rabbitears::mcp::ViewLayout)layout {
+    using rabbitears::mcp::ViewLayout;
+    const ViewMode want = layout == ViewLayout::Split ? ViewMode::Split
+                        : layout == ViewLayout::Pip   ? ViewMode::Pip
+                                                      : ViewMode::Single;
+    if (want == _viewMode) return;
+    if (want == ViewMode::Split) [self setViewSplit:nil];
+    else if (want == ViewMode::Pip) [self setViewPip:nil];
+    else [self setViewSingle:nil];
+}
+
+- (void)agentSetFullscreen:(BOOL)on {
+    const BOOL now = _fullscreenTarget >= 0 ? _fullscreenTarget == 1
+                                            : (_window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+    if (on == now) return;
+    _fullscreenTarget = on ? 1 : 0;
+    [_window toggleFullScreen:nil];
+}
+
+- (std::string)agentSetRecording:(BOOL)on pane:(int)idx {
+    if (idx < 0 || idx >= (int)_panes.size()) return "There is no such pane in the current layout.";
+    MacVideoPane* p = _panes[(size_t)idx].get();
+    if ((BOOL)p->player->isRecording() == on) return {};
+    if (on && p->catchup) return "That pane is playing a programme from the catch-up archive, which can't be recorded.";
+    if (on && p->channelId == 0) return "Nothing is playing in that pane. Play a channel first.";
+    [self toggleRecordInPane:p];
+    if (on && !p->player->isRecording()) return "RabbitEars couldn't start the recording.";
+    return {};
+}
+
+- (std::wstring)agentRecordingFormat { return _recFormat.empty() ? std::wstring(L"ts") : _recFormat; }
+
+- (void)agentFavouritesChanged { [self refreshChannels]; }  // the ★ column + a Favourites filter
+
+- (void)agentSchedulesChanged { [self schedulerTick]; }  // fire now if the window is already open
+
+- (int)agentRulesChanged {
+    const int queued = [self expandRecordingRules:YES];
+    [self schedulerTick];
+    return queued;
 }
 
 @end
