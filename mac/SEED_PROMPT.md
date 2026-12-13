@@ -1,14 +1,22 @@
 Read mac/HANDOVER.md and the recalled memory. RabbitEars is a cross-platform native IPTV player
 (Windows + macOS) in ONE repo (common/ + Win32/ + mac/, unified root CMake; playback libVLC, storage
 SQLite). main carries BOTH platforms at decoupled versions in cmake/AppVersion.cmake (APP_VERSION =
-Windows 0.2.22-dev, 0.2.21 shipped; an if(APPLE) override = mac 0.2.23) — that file is the recurring
+Windows 0.2.22-dev, 0.2.21 shipped; an if(APPLE) override = mac 0.2.24) — that file is the recurring
 cross-team merge conflict, keep both lines. App min macOS 26 (Apple-Silicon-only; arm64-only builds are
 fine). Build: scripts/build-mac.sh --app -DCMAKE_OSX_ARCHITECTURES=arm64. Release recipe + gotchas: the
 mac-release-deployment memory.
 
-FOUR THINGS TO KNOW BEFORE ANYTHING ELSE:
+FIVE THINGS TO KNOW BEFORE ANYTHING ELSE:
 
-0. v0.2.23-mac IS THE LATEST MAC RELEASE (2026-11-26, build 485, arm64, notarized; no schema change). It fixes
+A. v0.2.24-mac IS THE LATEST MAC RELEASE (2026-12-13, build 492, arm64, notarized; no schema change; appcast @
+   f85636f). It adds AI AGENT CONTROL over MCP (PR #58 + 430755b): Contents/Helpers/rabbitears-mcp is the stdio
+   server Claude Code / Desktop launch; it relays tools/call to the app over a 0600 same-uid Unix socket; 15 tools
+   live in shared common/mcp over an AppControl interface; off until Settings > AI Agents. Read
+   docs/AGENT_CONTROL.md (design) and docs/AGENT_SKILL.md (the agent-facing skill). It also shipped libVLC 3.0.24
+   (VLC.app had updated). GITHUB ACTIONS IS DISABLED on the repo, so common/mcp has NEVER been compiled by MSVC;
+   the Windows port brief is Win32/docs/AGENT_CONTROL_PROMPT.md.
+
+0. v0.2.23-mac (2026-11-26, build 485, arm64, notarized; no schema change). It fixes
    the 8 bugs the 0.2.22 on-device pass found (PR #56): stop/fail handling for scheduled recordings (mid-airing
    death is POLLED on the 30 s tick — mac has no libVLC events), guide titles + search width, bridge/tray meter
    fit, the Recordings Status column, and package-mac.sh now rebuilds + signs libVLC's plugins.dat after signing
@@ -43,7 +51,7 @@ What stays N/A BY DESIGN: the theme engine (so skin MATERIALS draw Flat — Wind
 without one), wake-to-record, PIP always-on-top, the beta switchboard, Windows' side profile, its dark scroll
 bars, its libVLC HTTP/2 log filter (mac routes no libVLC log).
 
-NEXT: nothing is pending on mac. Release recipe: the
+NEXT: nothing is pending on mac; the Windows agent-control port is the open item. Release recipe: the
 mac-release-deployment memory; sign_update must run in the OWNER's terminal (the keychain ACL refuses this
 tooling). After that: the appcast host move (BOTH
 platforms), and genuinely new work — resume/watched and series/seasons/episodes exist on NEITHER platform.

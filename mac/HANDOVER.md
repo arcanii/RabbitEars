@@ -11,7 +11,7 @@ A cross-platform native IPTV player in **one repo**: **`common/`** (portable cor
 *headers*), **`Win32/`** (the Windows app), **`mac/`** (this — the Cocoa app), under a unified root
 `CMakeLists.txt` (`common` → `Win32`/`mac` per‑OS). Playback is **libVLC**; storage **SQLite**.
 
-`main` carries **both platforms at decoupled versions** (today: **Windows 0.2.22-dev, mac 0.2.22**): historically **Windows 0.2.11** (theme engine + EPG/TV Guide,
+`main` carries **both platforms at decoupled versions** (today: **Windows 0.2.22-dev, mac 0.2.24**): historically **Windows 0.2.11** (theme engine + EPG/TV Guide,
 scheduled recordings incl. wake-to-record + EPG series rules, multi-view Split/PIP, saved layouts, per-pane
 recording, live language switch — the Windows team ships from `main`) and **mac 0.2.10** (the parity line). The version split lives in
 `cmake/AppVersion.cmake` (`APP_VERSION` = Windows; an `if(APPLE)` override = mac). **That file is the one
@@ -83,7 +83,48 @@ HLS stream (confirm the `.ts`/`.mp4` plays), schedule ~1 min out (watch the ~30s
 confirm the PiP-switch fix on real IPTV. A failure here means a 0.2.8-mac patch, not a blocked merge. **On-device
 traps that cost hours are listed under Working rules.**
 
-## Current state — **v0.2.23-mac SHIPPED (2026-11-26)**: the fixes from 0.2.22's on-device pass
+## Current state — **v0.2.24-mac SHIPPED (2026-12-13)**: AI agent control over MCP
+
+A mac-only feature release; Windows stays 0.2.22 (`cmake/AppVersion.cmake`'s APPLE override is **0.2.24**). **No
+schema change**: it opens the same v11 library 0.2.22/0.2.23 do.
+
+**Shipped** — [`v0.2.24-mac`](https://github.com/arcanii/RabbitEars/releases/tag/v0.2.24-mac), build **492** (tag at
+`d857bfe`, the version-bump commit — the build number is `git rev-list --count`), arm64, notarized (`2ec87797-…`,
+Accepted, 0 issues) + stapled dmg, 48,191,530 bytes, sha256 `d820d279…`; `--latest=false` (Windows keeps v0.2.21).
+Appcast @ `f85636f`; the live `SUFeedURL` was read back serving 492. The edSignature was checked against the shipped
+app's `SUPublicEDKey` with `openssl pkeyutl -verify -rawin` (Homebrew openssl 3; the key wrapped as Ed25519 SPKI
+DER). `sign_update` ran in the OWNER's terminal. The signed file is `build-mac-release/release0224/`.
+
+**What it is** — [`docs/AGENT_CONTROL.md`](../docs/AGENT_CONTROL.md): an MCP client (Claude Code / Desktop) launches
+`Contents/Helpers/rabbitears-mcp`, which answers `tools/list` itself and relays `tools/call` to the app over a 0600,
+same-uid Unix socket beside the DB; 15 tools in shared `common/mcp` over an `AppControl` interface; off until
+Settings ▸ AI Agents ▸ Allow Agent Control. PR #58 (`8d20197`) + the setup-path fix (`430755b`: the copied
+`claude mcp add` line never points at a disk-image or App-Translocation copy). Agent-facing skill:
+[`docs/AGENT_SKILL.md`](../docs/AGENT_SKILL.md); the Windows port brief: `Win32/docs/AGENT_CONTROL_PROMPT.md`.
+
+**Also in it, unplanned:** **libVLC 3.0.24** (VLC.app had updated; 0.2.23 bundled 3.0.23) — two plugins gone
+(`access_realrtsp`, `schroedinger`), libbluray jars 1.4.1, the dmg ~6 MB larger (plugins +8 MB, relay +1.8 MB).
+
+**Verified:** selftest 512 ALL PASS (protocol, every tool against a real DB incl. a credential-leak check, the
+listener over a real socket, the setup path); pre-merge, the relay drove the real app end to end against a local
+ffmpeg stream (play → `playing`, split, PiP, record, schedule, series rule, kill + relaunch over a stale socket); the
+RC's own relay launched the RC from the mounted dmg (banner `0.2.24 (492)`, 0 log errors, "agent control:
+listening"); and the OWNER installed the RC — flagged `com.apple.quarantine` to stand in for a Safari download — and
+reported it works. **Not verified by tooling:** the Settings menu, sheet and copy command were exercised only in the
+owner's hands-on pass.
+
+**Packaging:** `package-mac.sh` signs the relay before the bundle, retries a dropped signing timestamp (`csign`, up
+to 4 tries — two plugins needed it on the shipped run; the old xargs batch failed the whole run twice), and reads
+the plugins.dat size with `/usr/bin/stat` (Homebrew coreutils' GNU `stat` is first on this PATH).
+
+**⚠ GitHub Actions is DISABLED on the repo** (`actions/permissions` → `enabled: false`): no CI ran for PR #58 or
+since, so **`common/mcp` has never been compiled by MSVC** — the Windows port's first job. Housekeeping: the
+owner's previous 0.2.23 app was set aside at `build-mac-release/release0223/RabbitEars-0.2.23-was-installed.app`.
+
+**NEXT:** the Windows agent-control port (brief above); re-enabling Actions; then the appcast host move (both
+platforms) and resume/watched + series/episodes (on neither platform).
+
+## Before it — **v0.2.23-mac SHIPPED (2026-11-26)**: the fixes from 0.2.22's on-device pass
 
 A mac-only bug-fix release; Windows stays 0.2.22 (`cmake/AppVersion.cmake`'s APPLE override is **0.2.23**). **No
 schema change**: 0.2.23 opens the same v11 library 0.2.22 does, so nothing was retitled and no migration test applied.
