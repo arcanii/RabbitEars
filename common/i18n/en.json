@@ -648,5 +648,15 @@
   "MenuMeterTankDots": "Data-flow dots grow with the meter",
   "LoadingGuideSourceTag": " — guide {0} of {1}",
   "EpgGuideSourceError": "guide {0} of {1}: {2}",
-  "StatusScheduledRecordingFailed": "Scheduled recording of {0} failed — the stream stopped before the programme ended."
+  "StatusScheduledRecordingFailed": "Scheduled recording of {0} failed — the stream stopped before the programme ended.",
+  "MenuAgentControlSubmenu": "AI Agents",
+  "MenuAgentControlAllow": "Allow Agent Control",
+  "MenuAgentControlCopySetup": "Copy Claude Code Setup Command",
+  "StatusAgentControlOn": "AI agents can now control RabbitEars",
+  "StatusAgentControlOff": "AI agent control is off",
+  "StatusAgentControlFailed": "Couldn’t start agent control: {0}",
+  "StatusAgentSetupCopied": "Setup command copied — paste it into Terminal",
+  "AgentControlConfirmTitle": "Let AI agents control RabbitEars?",
+  "AgentControlConfirmBody": "An AI agent you connect, such as Claude Code, will be able to search your channels and TV guide, play and stop channels, change the volume and layout, record, and schedule recordings. It can’t delete anything, and it never sees your stream addresses or provider login.\n\nOnly apps running under your own user account on this Mac can connect. You can turn this off at any time.",
+  "AgentControlConfirmAllow": "Allow"
 }

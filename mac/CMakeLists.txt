@@ -30,10 +30,21 @@ target_link_libraries(RabbitEarsPlatformMac PUBLIC RabbitEarsCore "-framework Fo
 # in here too so the codec round-trip is exercised headlessly (it is NOT in
 # RabbitEarsCore yet; it lives in mac/ until promotion to common/ — see MeterModel.h).
 add_executable(RabbitEarsSelfTest src/tools/selftest.cpp src/app/MeterModel.cpp src/app/GuideRefresh.mm
-  src/app/TankSim.cpp)
+  src/app/TankSim.cpp
+  src/app/McpListener.cpp)  # agent control's socket listener — driven over a real Unix socket
 target_include_directories(RabbitEarsSelfTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/app")
 target_link_libraries(RabbitEarsSelfTest PRIVATE RabbitEarsPlatformMac z)  # z: gzip a test guide
 add_test(NAME selftest COMMAND RabbitEarsSelfTest)
+
+# ---------------------------------------------------------------------------
+# rabbitears-mcp — the stdio MCP server an AI agent's client launches (docs/AGENT_CONTROL.md).
+# Answers initialize / tools/list itself and relays tools/call to the running app's socket. Plain
+# C++ (no libVLC, no Cocoa), so it builds — and CI compiles it — without the app; the app bundle
+# embeds it in Contents/Helpers (below).
+# ---------------------------------------------------------------------------
+add_executable(rabbitears-mcp src/tools/McpRelay.cpp)
+target_include_directories(rabbitears-mcp PRIVATE "${CMAKE_BINARY_DIR}")  # "generated/version.h"
+target_link_libraries(rabbitears-mcp PRIVATE RabbitEarsPlatformMac)    # Database::defaultDbPath (Paths.cpp)
 
 # ---------------------------------------------------------------------------
 # RabbitEars.app — the Cocoa GUI (gated; needs libVLC + Sparkle). Playback and
@@ -93,6 +104,7 @@ if(RABBITEARS_BUILD_MAC)
     src/app/DeadLinkSweep.mm
     src/app/GuideRefresh.mm   # Refresh Guide's worker (no retained ObjC objects — MRC)
     src/app/MeterModel.cpp
+    src/app/McpListener.cpp   # agent control's Unix socket (plain C++ + GCD; no ObjC objects)
     platform/Log.mm
     platform/Updater.mm
     "${RE_MAC_ICNS}"
@@ -127,6 +139,14 @@ if(RABBITEARS_BUILD_MAC)
     MACOSX_BUNDLE_BUNDLE_VERSION "${BUILD_NUMBER}"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${APP_VERSION}"
     MACOSX_BUNDLE_ICON_FILE "RabbitEars.icns")
+
+  # The agent-control relay, at Contents/Helpers/rabbitears-mcp — where the app's "Copy Claude Code
+  # Setup Command" points, and where it finds the bundle to launch. package-mac.sh signs it.
+  add_dependencies(RabbitEars rabbitears-mcp)
+  add_custom_command(TARGET RabbitEars POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_CONTENT_DIR:RabbitEars>/Helpers"
+    COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:rabbitears-mcp>" "$<TARGET_BUNDLE_CONTENT_DIR:RabbitEars>/Helpers/rabbitears-mcp"
+    COMMENT "Embedding the rabbitears-mcp agent relay into the bundle")
 
   if(RABBITEARS_HAVE_LIBVLC)
     target_compile_definitions(RabbitEars PRIVATE RABBITEARS_HAVE_LIBVLC)

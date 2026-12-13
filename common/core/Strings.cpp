@@ -716,6 +716,17 @@ constexpr std::array<const char*, N> kEn = {{
     "guide {0} of {1}: {2}",  // EpgGuideSourceError
     // --- Status ---
     "Scheduled recording of {0} failed — the stream stopped before the programme ended.",  // StatusScheduledRecordingFailed
+    // --- MacUI ---
+    "AI Agents",  // MenuAgentControlSubmenu
+    "Allow Agent Control",  // MenuAgentControlAllow
+    "Copy Claude Code Setup Command",  // MenuAgentControlCopySetup
+    "AI agents can now control RabbitEars",  // StatusAgentControlOn
+    "AI agent control is off",  // StatusAgentControlOff
+    "Couldn’t start agent control: {0}",  // StatusAgentControlFailed
+    "Setup command copied — paste it into Terminal",  // StatusAgentSetupCopied
+    "Let AI agents control RabbitEars?",  // AgentControlConfirmTitle
+    "An AI agent you connect, such as Claude Code, will be able to search your channels and TV guide, play and stop channels, change the volume and layout, record, and schedule recordings. It can’t delete anything, and it never sees your stream addresses or provider login.\n\nOnly apps running under your own user account on this Mac can connect. You can turn this off at any time.",  // AgentControlConfirmBody
+    "Allow",  // AgentControlConfirmAllow
 }};
 
 // 日本語
@@ -1422,6 +1433,17 @@ constexpr std::array<const char*, N> kJa = {{
     "番組表ソース {0}/{1}: {2}",  // EpgGuideSourceError
     // --- Status ---
     "{0} の予約録画に失敗しました — 番組の終了前にストリームが止まりました。",  // StatusScheduledRecordingFailed
+    // --- MacUI ---
+    "AI エージェント",  // MenuAgentControlSubmenu
+    "エージェントによる操作を許可",  // MenuAgentControlAllow
+    "Claude Code の設定コマンドをコピー",  // MenuAgentControlCopySetup
+    "AI エージェントが RabbitEars を操作できるようになりました",  // StatusAgentControlOn
+    "AI エージェントによる操作はオフです",  // StatusAgentControlOff
+    "エージェントによる操作を開始できませんでした: {0}",  // StatusAgentControlFailed
+    "設定コマンドをコピーしました — ターミナルに貼り付けてください",  // StatusAgentSetupCopied
+    "AI エージェントに RabbitEars の操作を許可しますか？",  // AgentControlConfirmTitle
+    "Claude Code など、接続した AI エージェントが、チャンネルと番組表の検索、チャンネルの再生と停止、音量とレイアウトの変更、録画、録画予約を行えるようになります。何かを削除することはできず、ストリームのアドレスやプロバイダーのログイン情報を見ることもありません。\n\n接続できるのは、この Mac 上のあなた自身のユーザーアカウントで動作しているアプリだけです。この設定はいつでもオフにできます。",  // AgentControlConfirmBody
+    "許可",  // AgentControlConfirmAllow
 }};
 
 // 繁體中文
@@ -2128,6 +2150,17 @@ constexpr std::array<const char*, N> kZhHant = {{
     "節目表來源 {0} / {1}：{2}",  // EpgGuideSourceError
     // --- Status ---
     "{0} 的排程錄影失敗 — 串流在節目結束前就中斷了。",  // StatusScheduledRecordingFailed
+    // --- MacUI ---
+    "AI 代理程式",  // MenuAgentControlSubmenu
+    "允許代理程式控制",  // MenuAgentControlAllow
+    "複製 Claude Code 設定指令",  // MenuAgentControlCopySetup
+    "AI 代理程式現在可以控制 RabbitEars",  // StatusAgentControlOn
+    "AI 代理程式控制已關閉",  // StatusAgentControlOff
+    "無法啟動代理程式控制：{0}",  // StatusAgentControlFailed
+    "已複製設定指令 — 請貼上到「終端機」",  // StatusAgentSetupCopied
+    "要允許 AI 代理程式控制 RabbitEars 嗎？",  // AgentControlConfirmTitle
+    "您連接的 AI 代理程式（例如 Claude Code）將可以搜尋您的頻道和電視節目表、播放和停止頻道、調整音量和版面配置、錄影，以及排程錄影。它無法刪除任何內容，也永遠看不到您的串流位址或供應商登入資料。\n\n只有在這部 Mac 上以您自己的使用者帳號執行的 App 才能連接。您可以隨時關閉此功能。",  // AgentControlConfirmBody
+    "允許",  // AgentControlConfirmAllow
 }};
 
 // 繁體中文（香港）
@@ -2834,6 +2867,17 @@ constexpr std::array<const char*, N> kZhHK = {{
     "節目表來源 {0} / {1}：{2}",  // EpgGuideSourceError
     // --- Status ---
     "{0} 的排程錄影失敗 — 串流在節目結束前就中斷了。",  // StatusScheduledRecordingFailed
+    // --- MacUI ---
+    "AI 代理程式",  // MenuAgentControlSubmenu
+    "允許代理程式控制",  // MenuAgentControlAllow
+    "複製 Claude Code 設定指令",  // MenuAgentControlCopySetup
+    "AI 代理程式現在可以控制 RabbitEars",  // StatusAgentControlOn
+    "AI 代理程式控制已關閉",  // StatusAgentControlOff
+    "無法啟動代理程式控制：{0}",  // StatusAgentControlFailed
+    "已複製設定指令 — 請貼上到「終端機」",  // StatusAgentSetupCopied
+    "要允許 AI 代理程式控制 RabbitEars 嗎？",  // AgentControlConfirmTitle
+    "您連接的 AI 代理程式（例如 Claude Code）將可以搜尋您的頻道和電視節目表、播放和停止頻道、調整音量和版面配置、錄影，以及排程錄影。它無法刪除任何內容，也永遠看不到您的串流位址或供應商登入資料。\n\n只有在這部 Mac 上以您自己的使用者帳號執行的 App 才能連接。您可以隨時關閉此功能。",  // AgentControlConfirmBody
+    "允許",  // AgentControlConfirmAllow
 }};
 
 // One row per Lang value, in enum order — trU8 indexes this by static_cast<size_t>(lang).

@@ -717,6 +717,17 @@ enum class StringId {
     EpgGuideSourceError,
     // --- Status ---
     StatusScheduledRecordingFailed,
+    // --- MacUI ---
+    MenuAgentControlSubmenu,
+    MenuAgentControlAllow,
+    MenuAgentControlCopySetup,
+    StatusAgentControlOn,
+    StatusAgentControlOff,
+    StatusAgentControlFailed,
+    StatusAgentSetupCopied,
+    AgentControlConfirmTitle,
+    AgentControlConfirmBody,
+    AgentControlConfirmAllow,
     Count  // sentinel — MUST stay last
 };
 

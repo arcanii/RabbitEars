@@ -4225,5 +4225,67 @@
       "{0}"
     ],
     "comment": "Status line when a scheduled recording's stream errors or ends before the programme does. {0} = channel name. The row is marked Failed; any part already recorded is kept."
+  },
+  {
+    "id": "MenuAgentControlSubmenu",
+    "cluster": "MacUI",
+    "placeholders": [],
+    "comment": "Settings menu: submenu holding the AI agent (MCP) control items."
+  },
+  {
+    "id": "MenuAgentControlAllow",
+    "cluster": "MacUI",
+    "placeholders": [],
+    "comment": "Checkbox: let AI agents (e.g. Claude Code) control the app over MCP."
+  },
+  {
+    "id": "MenuAgentControlCopySetup",
+    "cluster": "MacUI",
+    "placeholders": [],
+    "comment": "Copies a Terminal command that connects Claude Code to RabbitEars. 'Claude Code' is a product name."
+  },
+  {
+    "id": "StatusAgentControlOn",
+    "cluster": "MacUI",
+    "placeholders": [],
+    "comment": "Status bar, after agent control is switched on."
+  },
+  {
+    "id": "StatusAgentControlOff",
+    "cluster": "MacUI",
+    "placeholders": [],
+    "comment": "Status bar, after agent control is switched off."
+  },
+  {
+    "id": "StatusAgentControlFailed",
+    "cluster": "MacUI",
+    "placeholders": [
+      "{0}"
+    ],
+    "comment": "Status bar. {0} is a technical reason in English."
+  },
+  {
+    "id": "StatusAgentSetupCopied",
+    "cluster": "MacUI",
+    "placeholders": [],
+    "comment": "Status bar, after the setup command was copied to the clipboard."
+  },
+  {
+    "id": "AgentControlConfirmTitle",
+    "cluster": "MacUI",
+    "placeholders": [],
+    "comment": "Alert title shown before agent control is switched on."
+  },
+  {
+    "id": "AgentControlConfirmBody",
+    "cluster": "MacUI",
+    "placeholders": [],
+    "comment": "Alert body: what an agent can and cannot do. 'Claude Code' is a product name."
+  },
+  {
+    "id": "AgentControlConfirmAllow",
+    "cluster": "MacUI",
+    "placeholders": [],
+    "comment": "Alert button that switches agent control on."
   }
 ]

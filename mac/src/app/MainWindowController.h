@@ -57,4 +57,6 @@
 // recording never run — without this, an mp4/mkv recording open at quit loses its index and is
 // unplayable. Called from -applicationWillTerminate:.
 - (void)finalizeRecordingsForQuit;
+// Agent control (MCP): stop listening and remove the socket. Called from -applicationWillTerminate:.
+- (void)stopAgentControl;
 @end

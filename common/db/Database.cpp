@@ -1588,6 +1588,25 @@ std::vector<Programme> Database::nowNext(long long playlistId, const std::wstrin
     return out;
 }
 
+std::vector<Programme> Database::programmesForChannel(long long playlistId, const std::wstring& channelId,
+                                                      long long fromUtc, long long toUtc, int limit) {
+    std::vector<Programme> out;
+    if (!db_ || limit <= 0) return out;
+    // nowNext's shape (the same playlist + channel_id equality it is indexed for), bounded at both ends.
+    Stmt q(db_, (std::string("SELECT ") + kProgrammeCols +
+                 " FROM epg_programmes WHERE playlist_id=? AND channel_id=? AND stop_utc>? AND start_utc<? "
+                 "ORDER BY start_utc LIMIT ?")
+                    .c_str());
+    if (!q) return out;
+    q.bindInt(1, playlistId);
+    q.bindText(2, channelId);
+    q.bindInt(3, fromUtc);
+    q.bindInt(4, toUtc);
+    q.bindInt(5, limit);
+    while (q.step()) out.push_back(readProgramme(q));
+    return out;
+}
+
 std::vector<Programme> Database::programmesInWindow(long long playlistId, long long windowStartUtc,
                                                     long long windowEndUtc) {
     std::vector<Programme> out;

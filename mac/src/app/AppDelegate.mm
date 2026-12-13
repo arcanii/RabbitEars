@@ -241,6 +241,7 @@ using namespace rabbitears::i18n;  // StringId
 - (void)showAboutPanel:(id)__unused sender { [AboutWindowController showAbout]; }
 
 - (void)applicationWillTerminate:(NSNotification*)__unused note {
+    [_mainController stopAgentControl];  // no agent call may start while the app is coming down
     [_mainController finalizeRecordingsForQuit];  // flush + index any open recording before exit
     shutdownUpdater();
     diag::shutdown();
