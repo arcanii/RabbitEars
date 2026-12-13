@@ -1,0 +1,183 @@
+---
+name: rabbitears
+description: Control the RabbitEars IPTV player through its MCP server ("rabbitears" — tools such as search_channels, play_channel, get_status, search_guide, schedule_recording). Use when the user wants to watch or find a TV channel, asks what is on TV or when a show airs, wants to record now or schedule a recording or a whole series, switch to split screen or picture-in-picture, change the volume, star a channel, or set up RabbitEars agent control.
+---
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Drop-in skill (SKILL.md format) for any agent host. Design and security: docs/AGENT_CONTROL.md.
+     Keep the tool names, arguments and messages here in step with common/mcp/McpTools.cpp. -->
+
+# RabbitEars
+
+RabbitEars is the user's IPTV player: live TV channels from their own playlists, a TV guide,
+multi-view (2×2 split, picture-in-picture) and recording. Its MCP server, `rabbitears`, lets you
+drive the app the user is watching. It runs on macOS today; Windows support is in progress.
+
+Your host shows the tools with a prefix, e.g. `mcp__rabbitears__play_channel`. This guide uses the
+bare names.
+
+## Before anything: is it connected?
+
+- **No `rabbitears` tools in this session:** the server is not registered. Give the user the setup
+  steps below; you cannot do it for them.
+- **A tool returns one of these messages:** relay it in plain words and stop. Don't retry in a loop.
+  - "Agent control is turned off…": the user turns it on in RabbitEars under Settings (gear) ▸ AI
+    Agents ▸ Allow Agent Control.
+  - "RabbitEars hasn't been set up on this computer yet…": they need to open RabbitEars and add a
+    playlist first.
+  - "…opened but is not accepting agent connections yet…": usually the Terms of Use dialog on first
+    launch is waiting for them. Ask them to answer it, then try once more.
+- **If RabbitEars is closed but agent control is on,** the first tool call opens it in the
+  background. That call can take up to ~30 s; that is normal.
+
+### Setup (tell the user)
+
+1. In RabbitEars: Settings (gear) ▸ AI Agents ▸ **Allow Agent Control**, then **Allow**.
+2. Settings ▸ AI Agents ▸ **Copy Claude Code Setup Command**, and paste it into Terminal. It runs:
+   ```sh
+   claude mcp add --scope user rabbitears -- '/Applications/RabbitEars.app/Contents/Helpers/rabbitears-mcp'
+   ```
+   For Claude Desktop, add this to `~/Library/Application Support/Claude/claude_desktop_config.json`:
+   ```json
+   { "mcpServers": { "rabbitears": { "command": "/Applications/RabbitEars.app/Contents/Helpers/rabbitears-mcp" } } }
+   ```
+3. Start a new agent session so the tools load.
+
+## Rules that matter
+
+- **Find ids; never guess them.**
+  - Every channel tool takes `channel_id`, which comes from `search_channels` (or from a programme's
+    `channel.id` in `search_guide`).
+  - Use `number` only when the user names a channel number ("put on 101"). That is the user's own
+    numbering.
+- **Playback is asynchronous.**
+  - `play_channel` returns at once. Wait about 3–5 seconds, then check the pane with `get_status`.
+  - The pane's state: `opening` (still connecting), `playing` (success), `paused`, `idle`.
+  - `error` or `ended` on a live channel means it failed: dead channel, geo-blocked, or the provider
+    refused another connection.
+  - Report what actually happened, not what you asked for.
+- **Provider connections are scarce.**
+  - Each playing pane, and each recording, opens its own connection to the user's IPTV provider.
+    Many accounts allow only 1 or 2.
+  - Before playing a second channel or starting a recording, check `get_status`.
+  - If something fails right after you started another stream, the connection limit is the likely
+    cause: say so, and offer to stop one.
+- **Panes:**
+  - Single layout: pane 0.
+  - `split`: 0–3.
+  - `pip`: 0 is the main picture, 1 is the inset.
+  - Only the **active** pane has sound, and it is the default whenever you omit `pane`.
+- **Times are ISO 8601 in the user's local time zone, with the offset**, e.g. `2026-12-13T20:00:00+09:00`.
+  - Pass `start` / `end` straight back from `search_guide` or `whats_on`; don't recompute them.
+  - For a time the user gives ("8 pm tomorrow"), write it as local time, e.g. `2026-12-14T20:00`. No
+    offset means local; never convert to UTC.
+- **Recordings:**
+  - `set_recording` records whatever is playing in a pane, to `~/Movies/RabbitEars`.
+  - Stopping playback does NOT stop a recording; use `set_recording` with `recording: false`.
+  - Scheduled recordings and series rules run only while RabbitEars is open and the computer is
+    awake. Tell the user this when you schedule something.
+  - One scheduled recording runs at a time. If `schedule_recording` returns a `warning` about an
+    overlap, tell the user one of them will be missed.
+- **Series rules need guide data.** `add_series_rule` works only for channels with
+  `has_guide: true`. Otherwise use `schedule_recording` with explicit times.
+- **Out of reach on purpose:** deleting anything (playlists, scheduled recordings, series rules),
+  adding a playlist, and changing settings. Tell the user where to do it in the app.
+- **Never ask for stream addresses or provider logins.** The tools never show them, and you never
+  need them.
+
+## Recipes
+
+**"Put on BBC One"**
+1. `search_channels {query: "BBC One"}`.
+2. Pick the channel:
+   - Prefer an exact name match.
+   - Among variants of the same channel (HD / SD / regional), take HD unless it is `unavailable`.
+   - If the matches are different channels, ask which one.
+3. `play_channel {channel_id}`, wait ~4 s, then `get_status`.
+4. Tell them it's on, and what's on now (`on_now.title`), if anything.
+
+**"What's on tonight on Channel 4?"**
+- `search_channels`, then `whats_on {channel_id, hours: <until about midnight>}`.
+- If the channel has `has_guide: false`, say it has no guide data.
+
+**"When is Doctor Who on?" / "Record Doctor Who"**
+1. `search_guide {query: "Doctor Who"}`. Results are soonest first; `on_now: true` means airing now.
+2. One airing: `schedule_recording {channel_id: <hit.channel.id>, start: <hit.start>, end: <hit.end>,
+   title: <hit.title>}`.
+3. Every airing: `add_series_rule {channel_id, title: "Doctor Who"}`. Use `match: "contains"` only
+   if the user wants titles that merely contain it.
+4. Confirm the time, and give the "only while RabbitEars is open and the computer is awake" caveat.
+
+**"Record this" / "Stop recording"**
+- `get_status`, then `set_recording {recording: true}` for the active pane, and report the `file`.
+- To stop: `set_recording {recording: false}`.
+
+**"Show me four channels"**
+1. Warn the user if their provider might limit connections.
+2. `set_view {layout: "split"}`.
+3. `play_channel` into panes 0, 1, 2 and 3.
+4. `get_status`, and report any pane that failed.
+
+**"Picture-in-picture with the news"**
+- `set_view {layout: "pip"}`, then `play_channel {channel_id, pane: 1}`.
+
+**"Louder" / "Mute"**
+- `get_status` to read the volume, then `set_audio {volume: …}` or `set_audio {muted: true}`.
+- Unmuting restores the earlier level.
+
+**"Full screen" / "Back to one picture"**
+- `set_view {fullscreen: true}` or `set_view {layout: "single"}`.
+
+**"What am I watching?"** — `get_status`.
+
+**"What's scheduled?"** — `list_recordings`. Add `include_past: true` for finished, missed and
+failed ones.
+
+**"Star this channel" / "My favourites"**
+- `set_favourite {channel_id, favourite: true}`.
+- `search_channels {favourites_only: true}`.
+
+**Browsing** — `list_groups`, then `search_channels {group: "<exact name from list_groups>"}`.
+`list_playlists` shows the user's playlists and whether each has a guide.
+
+## Tool reference
+
+| Tool | Arguments | Returns |
+|---|---|---|
+| `get_status` | — | `layout`, `fullscreen`, `volume`, `muted`; `panes[]`: `pane`, `active`, `state`, `channel`, `on_now`, `recording`, `recording_file`; `next_scheduled_recording` |
+| `search_channels` | `query`, `group`, `favourites_only`, `limit` (≤100, default 25) — at least one of the first three | `channels[]`, `truncated` |
+| `list_groups` | `query`, `limit` | `groups[]`, `total`, `truncated` |
+| `list_playlists` | — | `playlists[]`: `id`, `name`, `channel_count`, `enabled`, `has_guide` |
+| `whats_on` | `channel_id` or `number`; `hours` (1–48, default 4); `limit` | `channel`, `programmes[]` |
+| `search_guide` | `query` (required); `limit` (≤50) | `programmes[]` (each with its `channel`), `truncated` |
+| `list_recordings` | `include_past`, `limit` | `recordings[]` (`status`: pending, recording, done, missed, failed, cancelled, skipped), `series_rules[]` |
+| `play_channel` | `channel_id` or `number`; `pane` | `pane`, `channel` |
+| `stop_playback` | `pane` | `stopped` |
+| `set_audio` | `volume` (0–100) and/or `muted` | `volume`, `muted` |
+| `set_view` | `layout` (`single`, `split`, `pip`) and/or `fullscreen` | `layout`, `panes`, `fullscreen` |
+| `set_recording` | `recording` (required); `pane` | `recording`, `file` |
+| `schedule_recording` | `channel_id` or `number`; `start`, `end` (required); `title` | `scheduled`, optional `warning` |
+| `add_series_rule` | `channel_id` or `number`; `title` (required); `match` (`exact` default, `contains`) | `rule`, `recordings_queued` |
+| `set_favourite` | `channel_id` or `number`; `favourite` (required) | `channel` |
+
+A **channel** is `{id, name, group, number?, favourite, has_guide, kind?, unavailable?}`:
+- `kind` appears only for films (`movie`);
+- `unavailable: true` means RabbitEars marked it dead.
+
+A **programme** is `{title, subtitle?, start, end, on_now?, category?, description?}`. In
+`search_guide`, `matched_in: "description"` marks a hit on the description only.
+
+## When a tool returns an error
+
+Errors are written to be relayed. Act on them like this:
+
+| Message starts with | Do |
+|---|---|
+| "No channel has id" / "No channel is numbered" | Search again; the id may be stale or the playlist disabled. |
+| "There is no pane N in the … layout" | Check `get_status`. Switch the layout first, or use a valid pane. |
+| "Nothing is playing in that pane" | Play a channel there first. |
+| "…catch-up archive, which can't be recorded" | Explain; offer to record the live channel instead. |
+| "That time has already passed" / "end must be after start" | Fix the times; reread the guide entry. |
+| "This channel has no guide ID…" | Use `schedule_recording` with explicit times instead of a series rule. |
+| "…could not save… (the database may be busy)" | Retry once, then tell the user. |
+| "RabbitEars stopped responding" / "Lost the connection" | The app quit or hung. Retry once; it is relaunched if agent control is on. |
+| "Give …" (a missing argument) | Your call was incomplete; add the argument. |

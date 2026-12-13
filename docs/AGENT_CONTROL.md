@@ -6,6 +6,9 @@ RabbitEars can be driven by an AI agent — Claude Code, Claude Desktop, or any 
 read the TV guide, play, switch layouts, record and schedule recordings, through the same code
 paths a click takes.
 
+**For agents:** [`AGENT_SKILL.md`](AGENT_SKILL.md) is a drop-in skill (SKILL.md format) on how to
+use the tools well — recipes, the connection-limit and timing rules, and what to do with each error.
+
 **Status:** macOS. The protocol and tool layer (`common/mcp`) is shared; Windows needs only its
 own transport (a named pipe) and an `AppControl` over `AppState` — see [Windows](#windows) below.
 
