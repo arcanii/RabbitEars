@@ -6,13 +6,13 @@
     <description>Most recent updates to RabbitEars for Windows</description>
     <language>en</language>
     <item>
-      <title>Version 0.2.21.454</title>
-      <sparkle:releaseNotesLink>https://github.com/arcanii/RabbitEars/releases/tag/v0.2.21</sparkle:releaseNotesLink>
-      <pubDate>Sun, 27 Sep 2026 05:39:47 +0000</pubDate>
-      <enclosure url="https://github.com/arcanii/RabbitEars/releases/download/v0.2.21/RabbitEars-0.2.21-setup.exe"
-                 sparkle:version="0.2.21.454"
-                 sparkle:edSignature="zsJkDSuB3wRGLYyUNu2P1YIHPNrJ+FYmChxqu/E1rLsqT8YqmwNARsuylzyKuIs1zalUw4+bGpCRUNbxFuAKAg=="
-                 length="35642641"
+      <title>Version 0.2.24.499</title>
+      <sparkle:releaseNotesLink>https://github.com/arcanii/RabbitEars/releases/tag/v0.2.24</sparkle:releaseNotesLink>
+      <pubDate>Sun, 13 Dec 2026 05:41:00 +0000</pubDate>
+      <enclosure url="https://github.com/arcanii/RabbitEars/releases/download/v0.2.24/RabbitEars-0.2.24-setup.exe"
+                 sparkle:version="0.2.24.499"
+                 sparkle:edSignature="pEC2SJi1uCAT+kLF/EpHL8RvFCgYk0XDV5vffOb0khVhzVY2LyUBdGxD7KI4+0OrZ8LGRBlJRwVfTOmVxeIVAA=="
+                 length="35988224"
                  type="application/octet-stream"/>
     </item>
   </channel>
