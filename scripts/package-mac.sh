@@ -70,6 +70,17 @@ signid="${ID:--}"
 # notarization); ad-hoc → neither (ad-hoc signatures can't be timestamped).
 opts=(--force --sign "$signid")
 [[ -n "$ID" ]] && opts+=(--options runtime --timestamp)
+# Apple's timestamp server drops a request now and then ("A timestamp was expected but was not
+# found"), and ONE miss among the ~340 libVLC plugins used to fail the whole run under set -e —
+# twice in a row for 0.2.24. Every signature below goes through this: up to 4 tries, backing off.
+csign() {
+  local n
+  for n in 1 2 3 4; do
+    codesign "$@" && return 0
+    [[ $n -lt 4 ]] && { echo "   codesign failed (try $n of 4) — retrying in $((n * 5))s: ${*: -1}" >&2; sleep $((n * 5)); }
+  done
+  return 1
+}
 echo "== codesign (${ID:-ad-hoc}${ID:+ + hardened runtime}) =="
 # Sparkle ships signed WITHOUT a secure timestamp (which notarization rejects), so
 # re-sign its nested helpers inside-out with our identity — preserving the XPC /
@@ -78,14 +89,15 @@ SP="$fw/Sparkle.framework"
 if [[ -d "$SP" ]]; then
   SPV="$SP/Versions/B"; [[ -d "$SPV" ]] || SPV="$SP/Versions/Current"
   for x in "$SPV/XPCServices/"*.xpc "$SPV/Updater.app"; do
-    [[ -e "$x" ]] && codesign "${opts[@]}" --preserve-metadata=entitlements "$x"
+    [[ -e "$x" ]] && csign "${opts[@]}" --preserve-metadata=entitlements "$x"
   done
-  [[ -e "$SPV/Autoupdate" ]] && codesign "${opts[@]}" "$SPV/Autoupdate"
-  codesign "${opts[@]}" "$SP"
+  [[ -e "$SPV/Autoupdate" ]] && csign "${opts[@]}" "$SPV/Autoupdate"
+  csign "${opts[@]}" "$SP"
 fi
 # Bundled VLC dylibs + plugins, then the app bundle last (which carries the
 # entitlements). All same-identity so hardened-runtime library validation passes.
-find "$fw" "$pl" -name "*.dylib" -type f -print0 | xargs -0 codesign "${opts[@]}"
+# One file per call (not xargs batches), so a dropped timestamp retries just that file.
+while IFS= read -r -d '' f; do csign "${opts[@]}" "$f"; done < <(find "$fw" "$pl" -name "*.dylib" -type f -print0)
 
 # libVLC's plugin cache, rebuilt for THESE plugins. The plugins.dat copied from VLC.app records each
 # plugin's size and mtime — and signing the dylibs (above) changes both, so every entry was "stale":
@@ -123,8 +135,9 @@ rm -rf "$cgdir"
 # Signed like the plugins beside it: codesign treats everything under Contents/PlugIns as code, so an
 # unsigned plugins.dat fails the deep verify below. (The copy from VLC.app carried VideoLAN's own
 # signature in its extended attributes — that is why it passed before.)
-codesign "${opts[@]}" "$pl/plugins.dat"
-echo "   plugins.dat: $(stat -f %z "$pl/plugins.dat") bytes, 0 stale, signed"
+csign "${opts[@]}" "$pl/plugins.dat"
+# /usr/bin/stat by path: with Homebrew coreutils first on PATH, `stat -f` is GNU's file-SYSTEM query.
+echo "   plugins.dat: $(/usr/bin/stat -f %z "$pl/plugins.dat") bytes, 0 stale, signed"
 
 # The agent-control relay (Contents/Helpers/rabbitears-mcp, docs/AGENT_CONTROL.md): nested code, so
 # signed before the bundle that seals it — same identity + hardened runtime, and NO entitlements (it
@@ -132,8 +145,8 @@ echo "   plugins.dat: $(stat -f %z "$pl/plugins.dat") bytes, 0 stale, signed"
 # or ad-hoc-only copy would be refused by Gatekeeper on the user's machine.
 helper="$app/Contents/Helpers/rabbitears-mcp"
 [[ -f "$helper" ]] || { echo "error: $helper is missing — build the RabbitEars target (it embeds the relay)" >&2; exit 1; }
-codesign "${opts[@]}" "$helper"
+csign "${opts[@]}" "$helper"
 
-codesign "${opts[@]}" ${ENT:+--entitlements "$ENT"} "$app"
+csign "${opts[@]}" ${ENT:+--entitlements "$ENT"} "$app"
 codesign --verify --deep --strict "$app" && echo "   verify: OK"
 echo "== packaged: $app =="
