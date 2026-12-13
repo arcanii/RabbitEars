@@ -6,8 +6,12 @@ RabbitEars can be driven by an AI agent — Claude Code, Claude Desktop, or any 
 read the TV guide, play, switch layouts, record and schedule recordings, through the same code
 paths a click takes.
 
-**For agents:** [`AGENT_SKILL.md`](AGENT_SKILL.md) is a drop-in skill (SKILL.md format) on how to
-use the tools well — recipes, the connection-limit and timing rules, and what to do with each error.
+**For agents:** [`skills/rabbitears/SKILL.md`](../skills/rabbitears/SKILL.md) is a drop-in skill
+(SKILL.md format) on how to use the tools well — recipes, the connection-limit and timing rules, and
+what to do with each error. For Claude Code, copy it to `~/.claude/skills/rabbitears/SKILL.md`. For
+Flow's assistant it's the `flow-rabbitears` package, which `flowapp install flow-rabbitears` puts in
+place and Flow lists under Settings ▸ Skills, off until it's turned on;
+[`scripts/skills-package.sh`](../scripts/skills-package.sh) makes it.
 
 **Status:** macOS, and Windows from 0.2.22. The protocol and tool layer (`common/mcp`) is shared; each platform
 has its own transport (a Unix socket on macOS, a named pipe on Windows) and an `AppControl` over its
@@ -45,6 +49,11 @@ elsewhere):
 ```
 On Windows the command is the `.exe` beside `RabbitEars.exe`, with JSON's doubled backslashes:
 `"C:\\Program Files\\RabbitEars\\rabbitears-mcp.exe"`.
+
+**Flow** (the terminal's assistant, 0.1.43 or newer) — Settings ▸ MCP servers ▸ **Add server…**,
+named `rabbitears`, with the relay as its command (the same program as above); then **Connect** it
+and turn its tools on (**All on**: each is off until turned on). The same `mcpServers` entry as
+Claude Desktop's also works in Flow's `mcp-servers.json`, beside its `config.toml`.
 
 If RabbitEars is not running when the agent needs it, it is opened in the background. If agent
 control is off, nothing is launched — the agent is told how you turn it on.

@@ -100,7 +100,7 @@ DER). `sign_update` ran in the OWNER's terminal. The signed file is `build-mac-r
 same-uid Unix socket beside the DB; 15 tools in shared `common/mcp` over an `AppControl` interface; off until
 Settings ▸ AI Agents ▸ Allow Agent Control. PR #58 (`8d20197`) + the setup-path fix (`430755b`: the copied
 `claude mcp add` line never points at a disk-image or App-Translocation copy). Agent-facing skill:
-[`docs/AGENT_SKILL.md`](../docs/AGENT_SKILL.md); the Windows port brief: `Win32/docs/AGENT_CONTROL_PROMPT.md`.
+[`skills/rabbitears/SKILL.md`](../skills/rabbitears/SKILL.md); the Windows port brief: `Win32/docs/AGENT_CONTROL_PROMPT.md`.
 
 **Also in it, unplanned:** **libVLC 3.0.24** (VLC.app had updated; 0.2.23 bundled 3.0.23) — two plugins gone
 (`access_realrtsp`, `schroedinger`), libbluray jars 1.4.1, the dmg ~6 MB larger (plugins +8 MB, relay +1.8 MB).

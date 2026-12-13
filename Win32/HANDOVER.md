@@ -100,7 +100,7 @@ Control, **2041** Copy Claude Code Setup Command; 2042–2043 free); **`WM_APP+1
 ### 🤖 0.2.22-dev — agent control (MCP) on Windows (2026-12-13)
 
 Following `Win32/docs/AGENT_CONTROL_PROMPT.md`; design and security in `docs/AGENT_CONTROL.md` (now both platforms),
-the agents' skill in `docs/AGENT_SKILL.md`. An AI agent's MCP client (Claude Code, Claude Desktop, …) runs
+the agents' skill in `skills/rabbitears/SKILL.md`. An AI agent's MCP client (Claude Code, Claude Desktop, …) runs
 `rabbitears-mcp.exe`, which answers initialize / tools/list itself and forwards each tool call over a named pipe to the
 running app, where the shared `common/mcp` tools run on the UI thread against `WinAgentControl`.
 - **Transport — `Win32/platform/McpPipe.{h,cpp}`** (in `RabbitEarsPlatformWin`, +advapi32):

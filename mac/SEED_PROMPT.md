@@ -12,7 +12,7 @@ A. v0.2.24-mac IS THE LATEST MAC RELEASE (2026-12-13, build 492, arm64, notarize
    f85636f). It adds AI AGENT CONTROL over MCP (PR #58 + 430755b): Contents/Helpers/rabbitears-mcp is the stdio
    server Claude Code / Desktop launch; it relays tools/call to the app over a 0600 same-uid Unix socket; 15 tools
    live in shared common/mcp over an AppControl interface; off until Settings > AI Agents. Read
-   docs/AGENT_CONTROL.md (design) and docs/AGENT_SKILL.md (the agent-facing skill). It also shipped libVLC 3.0.24
+   docs/AGENT_CONTROL.md (design) and skills/rabbitears/SKILL.md (the agent-facing skill). It also shipped libVLC 3.0.24
    (VLC.app had updated). GITHUB ACTIONS IS DISABLED on the repo, so common/mcp has NEVER been compiled by MSVC;
    the Windows port brief is Win32/docs/AGENT_CONTROL_PROMPT.md.
 
