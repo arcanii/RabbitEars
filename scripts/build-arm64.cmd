@@ -10,14 +10,16 @@ REM   scripts\build-arm64.cmd -DRABBITEARS_THEME_ENGINE=ON
 setlocal EnableExtensions
 
 set "VSROOT=C:\Program Files\Microsoft Visual Studio\18\Community"
-REM Pick the ARM64 environment that this HOST can actually run: vcvarsarm64.bat is the
-REM ARM64-NATIVE toolchain (present only on a Windows-on-ARM box), while vcvarsamd64_arm64.bat
-REM is the x64-hosted CROSS compiler that ships with the same "MSVC ARM64/ARM64EC build tools"
-REM component on an x64 dev machine. Both target ARM64, so the artifacts are equivalent —
-REM LibVlc.cmake keys on the compiler TARGET (CMAKE_CXX_COMPILER_ARCHITECTURE_ID), not the host,
-REM so the arm64 libVLC/WinSparkle slices are selected either way.
-set "ARM64VARS=%VSROOT%\VC\Auxiliary\Build\vcvarsarm64.bat"
-if not exist "%ARM64VARS%" set "ARM64VARS=%VSROOT%\VC\Auxiliary\Build\vcvarsamd64_arm64.bat"
+REM Pick the ARM64 environment that this HOST can actually run, by the host's architecture:
+REM vcvarsarm64.bat is the ARM64-NATIVE toolchain (it runs on a Windows-on-ARM box), while
+REM vcvarsamd64_arm64.bat is the x64-hosted CROSS compiler that ships with the same "MSVC
+REM ARM64/ARM64EC build tools" component on an x64 dev machine. NOT by which .bat exists: VS 2026
+REM 18.13 installs vcvarsarm64.bat on x64 machines too, where it finds no compiler (CMake then
+REM reports "No CMAKE_C_COMPILER could be found"). Both target ARM64, so the artifacts are
+REM equivalent — LibVlc.cmake keys on the compiler TARGET (CMAKE_CXX_COMPILER_ARCHITECTURE_ID), not
+REM the host, so the arm64 libVLC/WinSparkle slices are selected either way.
+set "ARM64VARS=%VSROOT%\VC\Auxiliary\Build\vcvarsamd64_arm64.bat"
+if /I "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "ARM64VARS=%VSROOT%\VC\Auxiliary\Build\vcvarsarm64.bat"
 if not exist "%ARM64VARS%" (
   echo ERROR: no ARM64 toolchain found at "%VSROOT%".
   echo Install the "MSVC ARM64/ARM64EC build tools" VS component.
