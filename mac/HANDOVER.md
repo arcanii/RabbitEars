@@ -111,7 +111,10 @@ ffmpeg stream (play → `playing`, split, PiP, record, schedule, series rule, ki
 RC's own relay launched the RC from the mounted dmg (banner `0.2.24 (492)`, 0 log errors, "agent control:
 listening"); and the OWNER installed the RC — flagged `com.apple.quarantine` to stand in for a Safari download — and
 reported it works. **Not verified by tooling:** the Settings menu, sheet and copy command were exercised only in the
-owner's hands-on pass.
+owner's hands-on pass. **The Sparkle update path is verified end to end from a real client:** after publishing, the
+owner's installed 0.2.23 (485) took Check for Updates to 0.2.24 (492) — the feed parsed, the edSignature was accepted
+against the embedded `SUPublicEDKey`, and the installed result is Notarized Developer ID with the relay in
+`Contents/Helpers`.
 
 **Packaging:** `package-mac.sh` signs the relay before the bundle, retries a dropped signing timestamp (`csign`, up
 to 4 tries — two plugins needed it on the shipped run; the old xargs batch failed the whole run twice), and reads
