@@ -31,7 +31,32 @@ siblings — *not* WinUI 3, *not* .NET/EF Core. Storage is SQLite via the C API.
 | Installer     | Inno Setup 6 (`packaging/installer.iss`)                       |
 | Auto-update   | WinSparkle, EdDSA-signed appcast on GitHub (LIVE as of 0.1.1) |
 
-## Current state — **0.2.24: the Windows release in progress — agent control (MCP) + the 0.2.22-dev cleanups** (last shipped **v0.2.21**, 2026-09-27, auto-update LIVE) · macOS **0.2.24**
+## Current state — **v0.2.24 SHIPPED 2026-12-13** (agent control (MCP) + the 0.2.22-dev cleanups) — auto-update live once the owner pushes `a373861` · macOS **0.2.24**
+
+### ✅ 0.2.24 — SHIPPED (2026-12-13); the appcasts committed as `a373861` — auto-update goes LIVE when the owner pushes it
+
+**First thing next session:** `git ls-remote origin refs/heads/main` — if it is not at `a373861` or later, the appcasts
+are not pushed and auto-update is NOT live: tell the owner. Then check the live feeds say `0.2.24.499`:
+https://raw.githubusercontent.com/arcanii/RabbitEars/main/appcast.xml and `…/appcast-arm64.xml` (GitHub's raw cache
+holds the old feed up to ~5 minutes after the push).
+
+- **GitHub release** `v0.2.24` (https://github.com/arcanii/RabbitEars/releases/tag/v0.2.24), tag on `74ee328`, marked
+  **Latest** (the mac releases are tagged `-mac` and are not), notes from `build\release-0.2.24-notes.md`. Full version
+  **0.2.24.499**; origin == the release commit checked before the build and again before tagging.
+- **Installers** (`build\installer\`), x64 and ARM64 built with `-DRABBITEARS_THEME_ENGINE=ON` (GUI, updater on; 0
+  warnings; x64 `--selftest` ALL PASS 1006 and `scripts/agent-control-e2e.py` ALL OK; both ARM64 exes `0xAA64`); each
+  carries `rabbitears-mcp.exe` (the universal one both):
+  - `RabbitEars-0.2.24-setup.exe` 35,988,224 bytes — `F31C8E4B7E004C0DDC96962F73113673BC6C694781F3E06189C4D38A72A03B98`
+  - `RabbitEars-0.2.24-arm64-setup.exe` 30,211,986 bytes — `87509DABCEBD4F91D68CA1533B390F9205D7D7147BDE79B3841F42702E139D99`
+  - `RabbitEars-0.2.24-universal-setup.exe` 63,903,544 bytes — `671D65B0FDE52EC8D1D56B8C0BA4CF21CB1A32373F969A7A80156910289CB065`
+- **Signed by the owner on the Mac with the SHORT form** — `scripts/sign-release.sh "<installer>"` from the repo root:
+  its defaults (find `build-mac/sparkle/bin/sign_update`, `--account SQLTerminal`) worked first time. Both signatures
+  verified on Windows (Python `cryptography` Ed25519, the key in `Win32/platform/Updater.cpp`) over the local bytes and
+  over the bytes downloaded back from the release (byte-identical): each valid on its own file, invalid on the other.
+- **Appcasts:** `make-appcast.ps1 -Version 0.2.24.499 -Tag v0.2.24` (x64) and `-Arch arm64` — printed url= checked; both
+  enclosure URLs answer HTTP 200 with the right sizes. Committed as `a373861` — **NOT pushed when this was written**.
+- The exe's VERSIONINFO reads `0.2.24.0`, as 0.2.21's reads `0.2.21.0` — the build number lives in `RE_VERSION_FULL`
+  (About, the appcast), by design.
 
 ### ▶️ RESUME HERE (2026-12-13)
 
@@ -46,11 +71,8 @@ notes made platform-aware with additive hooks in `common/mcp`; commits on main, 
 fast-forwarded again to `59214d7` (v0.2.24-mac; mac's `AgentSetup`; one i18n key), the overlaps merged by hand
 (`docs/AGENT_CONTROL.md` step 2; the i18n files merged clean → 663), and committed as three: the ARM64 script fix,
 agent control on Windows (with the testing session's lapsed-guide notes), and the release commit (`APP_VERSION`
-0.2.24 + this handover). **Next, per docs/RELEASING.md: the owner pushes; `ls-remote` == HEAD; build x64
-(`-DRABBITEARS_THEME_ENGINE=ON`) + ARM64 + the three installers; their SHA-256s to the owner, who signs on the Mac;
-verify both signatures over the local and the downloaded bytes; the GitHub release (ask first — it is public; notes in
-`build\release-0.2.24-notes.md`); `make-appcast.ps1 … -Tag v0.2.24` for both appcasts; commit them; the owner pushes —
-that push makes the update live.**
+0.2.24 + this handover). **The release is done — the ✅ 0.2.24 block above; only the owner's push of `a373861`
+is left.**
 
 **The owner's live check (2026-12-13):** the testing session drove `build\check-0222-agent` (tree `e541302`, from
 before the fourth review) through the relay on the dev profile — the protocol, every read tool, play / stop in split,
